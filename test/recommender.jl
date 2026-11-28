@@ -55,21 +55,17 @@ fixture("recommender")
     end
 
     @testset "rule I, the iterator" begin
-        I_(; kw...) = NLLSModel.rule_iterator(recfeatures(; kw...))
-        @test I_() == (:newton, :I_newton)
-        # Newton's two tests, from both sides
-        @test I_(condition=prevfloat(NLLSModel.REC_NEWTON_CONDITION)) == (:newton, :I_newton)
-        @test I_(condition=NLLSModel.REC_NEWTON_CONDITION) == (:levenbergmarquardt, :I_lm)
-        @test I_(status=DampedLinearSolve.Indefinite) == (:levenbergmarquardt, :I_lm)
-        @test I_(status=DampedLinearSolve.NotPositiveDefinite, condition=Inf) == (:levenbergmarquardt, :I_lm)
-        # The timings decide nothing
-        @test I_(t_solve=1e-9, t_linearize=1.0) == (:newton, :I_newton)
-        # Newton whatever the spread; without Newton, a spread diagonal gives D'D scaling
-        @test I_(diagspread=Inf) == (:newton, :I_newton)
-        @test I_(diagspread=NLLSModel.REC_DIAGSPREAD, condition=NLLSModel.REC_NEWTON_CONDITION) == (:levenbergmarquardt_dtd, :I_dtd)
-        @test I_(diagspread=prevfloat(NLLSModel.REC_DIAGSPREAD), condition=NLLSModel.REC_NEWTON_CONDITION) == (:levenbergmarquardt, :I_lm)
-        @test I_(diagspread=Inf, status=DampedLinearSolve.NotPositiveDefinite, condition=Inf) == (:levenbergmarquardt_dtd, :I_dtd)
-        @test I_(diagspread=prevfloat(NLLSModel.REC_DIAGSPREAD), condition=Inf) == (:levenbergmarquardt, :I_lm)
+        # Levenberg-Marquardt when rule F finds the Jacobian rank-deficient, dogleg for every other outcome of rule F
+        @test NLLSModel.rule_iterator(:F_rankdeficient) == (:levenbergmarquardt, :I_rankdeficient)
+        for rule_f in (:F_nonresidual, :F_normalequations, :F_wellconditioned, :F_jacobian_unavailable, :F_singular, :F_illconditioned)
+            @test NLLSModel.rule_iterator(rule_f) == (:dogleg, :I_dogleg)
+        end
+        # Never undamped Newton, whatever the features; through rule F only
+        for kw in ((;), (condition=1.0,), (diagspread=Inf,), (status=DampedLinearSolve.NotPositiveDefinite, condition=Inf),
+                   (t_solve=1e-9, t_linearize=1.0))
+            f = recfeatures(; kw...)
+            @test NLLSModel.rule_iterator(NLLSModel.rule_formulation(f)[2])[1] in (:dogleg, :levenbergmarquardt)
+        end
     end
 
     @testset "features and choices: $(spec.name)" for spec in REC_MODELS
@@ -97,7 +93,7 @@ fixture("recommender")
         @test NLLSModel.rule_formulation(f) == (rec.formulation, rec.rules.formulation)
         @test (f.ranktest !== :notneeded) == NLLSModel.needsranktest(f)
         @test isnan(f.rank_t) == isnan(f.rank_damping) == (f.ranktest !== :ran)
-        @test rec.iterator === NLLSModel.rule_iterator(f)[1]
+        @test (rec.iterator, rec.rules.iterator) == NLLSModel.rule_iterator(rec.rules.formulation)
 
         # reduction and storage are what optimvars (optimvars_nls on the Jacobian path) builds with :auto
         if rec.formulation === :hessian
@@ -300,14 +296,16 @@ fixture("recommender")
         rec = NLLSModel.recommendoptimizer(linearmodel(scaledjacobian(3, 0.5, [1.0, 1e4, 1e-3])); numthreads=static(1))
         @test rec.features.condition < 4
         @test rec.features.diagspread ≈ 1e14
-        # Well conditioned, so Newton (undamped Newton is invariant to the scaling)
-        @test rec.formulation === :hessian && rec.iterator === :newton
+        # Well conditioned, and J full rank: dogleg
+        @test rec.formulation === :hessian && rec.iterator === :dogleg
         # Rank-deficient (exactly: x₁ - x₂ alone): the factorization fails, so Inf; the damped one does, and the rank test
         # finds J rank-deficient, so the normal equations
         rec = NLLSModel.recommendoptimizer(linearmodel([1.0 -1.0]); numthreads=static(1))
         @test rec.features.status == DampedLinearSolve.NotPositiveDefinite
         @test rec.features.condition == Inf
         @test rec.formulation === :hessian && rec.rules.formulation === :F_rankdeficient
+        # so Levenberg-Marquardt, whose damping makes the singular system solvable
+        @test (rec.iterator, rec.rules.iterator) == (:levenbergmarquardt, :I_rankdeficient)
         # A zero diagonal entry (a variable no cost moves): Inf, and an infinite spread
         rec = NLLSModel.recommendoptimizer(linearmodel([1.0 0.0; 2.0 0.0]); numthreads=static(1))
         @test rec.features.diag_min == 0 && rec.features.diagspread == Inf && rec.features.condition == Inf
@@ -425,13 +423,9 @@ fixture("recommender")
         @test occursin("Schur complement", reason(NLLSModel.linsolver_reason; features=schur))
         @test occursin("static Hessian", reason(NLLSModel.linsolver_reason; features=recfeatures(hessiansystem=:static)))
         @test occursin("dense Hessian", reason(NLLSModel.linsolver_reason))
-        @test occursin("is below 1.0e12: Newton (Gauss-Newton), undamped", reason(NLLSModel.iterator_reason))
-        dtd = reason(NLLSModel.iterator_reason; features=recfeatures(diagspread=1e7, condition=1e13))
-        @test occursin("Newton is not chosen because the condition estimate of the Jacobi-scaled Hessian, 1.0e13, is not below 1.0e12", dtd)
-        @test occursin("spread (largest / smallest), 1.0e7, is at least 1.0e6", dtd)
-        lm = reason(NLLSModel.iterator_reason; features=recfeatures(status=DampedLinearSolve.Indefinite, condition=Inf, t_solve=1e-6))
-        @test occursin("Newton is not chosen because the undamped solve returned Indefinite", lm)
-        @test occursin("is below 1.0e6: Levenberg-Marquardt.", lm)
+        @test reason(NLLSModel.iterator_reason) == "Dogleg: a trust-region method that starts from the Gauss-Newton step and controls its length."
+        gauge = reason(NLLSModel.iterator_reason; iterator=:levenbergmarquardt, rule_i=:I_rankdeficient)
+        @test occursin("numerically rank-deficient", gauge) && occursin("Levenberg-Marquardt, whose damping makes it solvable", gauge)
         # Times in the unit that reads best
         @test NLLSModel.fmttime(2.5e-8) == "25.0 ns"
         @test NLLSModel.fmttime(2.5e-5) == "25.0 μs"
@@ -506,7 +500,7 @@ fixture("recommender")
         @test (rec.formulation, rec.reduction, rec.storage, rec.linsolver) == (:jacobian, :none, :dense, :cholesky)
         @test (rec.rules.formulation, rec.rules.reduction, rec.rules.storage, rec.rules.linsolver) ==
             (:F_normalequations, :RS_jacobian_dense, :RS_jacobian_dense, :L_jacobian_normal)
-        @test rec.iterator === NLLSModel.rule_iterator(f)[1]
+        @test (rec.iterator, rec.rules.iterator) == (:dogleg, :I_dogleg)
         @test f.densejacobian === :available && f.ranktest === :notneeded && rec.fallback == ""
         @test f.work_hessian == 80 * 400 * (1 + NLLSModel.REC_HESSIAN_SCATTER) && f.work_jacobian == 80 * 400 / 2
         @test all(NLLSModel.normalequations_tests(f))

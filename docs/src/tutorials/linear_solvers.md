@@ -66,8 +66,8 @@ number of the Jacobi-scaled Hessian, and how long a cost evaluation, a lineariza
 ill-conditioned, or cannot be factorized undamped, it also evaluates the Jacobian once and tests its rank along the
 Hessian's weakest direction: a rank-deficient Jacobian (a gauge freedom, say) keeps the Hessian path, where damping
 handles it, and a full-rank one goes to the Jacobian path, which does not square its conditioning. `reduction` and
-`storage` are what `:auto` builds; the other three choices follow the rules in its docstring. Every threshold in them but
-the iterator's is a starting value, not yet measured.
+`storage` are what `:auto` builds; the other three choices follow the rules in its docstring. Every threshold in them is
+a starting value, not yet measured.
 
 The result, an [`OptimizationRecommendation`](@ref), explains itself when displayed. For a 2D pose chain of 30 poses with
 40 eliminable landmarks, at its starting values:
@@ -90,17 +90,16 @@ costs and 290 residual rows, at the model's current values:
   linsolver   = :cholesky
       Cholesky of the reduced system (falling back to Bunch-Kaufman), which
       linsolver = :auto uses for the Schur complement.
-  iterator    = :newton
-      The undamped solve succeeded and the condition estimate of the
-      Jacobi-scaled Hessian, 118000.0, is below 1.0e12: Newton (Gauss-Newton),
-      undamped.
+  iterator    = :dogleg
+      Dogleg: a trust-region method that starts from the Gauss-Newton step and
+      controls its length.
 Measured once each, after a warm-up call: a cost evaluation 3.71 μs, a
 linearization 12.8 μs, an undamped solve 43.4 μs. The thresholds are starting
-values, not measured, but for the iterator's.
+values, not measured.
 
 The same choices, by hand (with SecondOrderOptimization loaded):
   optimize!(model,
-      OptimizationOptions(iterator = :newton,
+      OptimizationOptions(iterator = :dogleg,
           linsolver = :cholesky);
       formulation = :hessian, reduction = :eliminate, storage = :sparse)
 ```
