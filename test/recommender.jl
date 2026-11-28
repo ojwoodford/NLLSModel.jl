@@ -56,17 +56,18 @@ fixture("recommender")
 
     @testset "rule I, the iterator" begin
         I_(; kw...) = NLLSModel.rule_iterator(recfeatures(; kw...))
-        @test I_() == (:dogleg, :I_dogleg)
-        # Each of dogleg's tests, from both sides
-        @test I_(condition=prevfloat(NLLSModel.REC_DOGLEG_CONDITION)) == (:dogleg, :I_dogleg)
-        @test I_(condition=NLLSModel.REC_DOGLEG_CONDITION) == (:levenbergmarquardt, :I_lm)
-        @test I_(diagspread=prevfloat(NLLSModel.REC_DIAGSPREAD)) == (:dogleg, :I_dogleg)
-        @test I_(diagspread=NLLSModel.REC_DIAGSPREAD) == (:levenbergmarquardt_dtd, :I_dtd)
-        @test I_(t_solve=1e-5, t_linearize=1e-5) == (:dogleg, :I_dogleg)
-        @test I_(t_solve=prevfloat(1e-5), t_linearize=1e-5) == (:levenbergmarquardt, :I_lm)
+        @test I_() == (:newton, :I_newton)
+        # Newton's two tests, from both sides
+        @test I_(condition=prevfloat(NLLSModel.REC_NEWTON_CONDITION)) == (:newton, :I_newton)
+        @test I_(condition=NLLSModel.REC_NEWTON_CONDITION) == (:levenbergmarquardt, :I_lm)
         @test I_(status=DampedLinearSolve.Indefinite) == (:levenbergmarquardt, :I_lm)
         @test I_(status=DampedLinearSolve.NotPositiveDefinite, condition=Inf) == (:levenbergmarquardt, :I_lm)
-        # A spread diagonal: D'D scaling, whatever else holds
+        # The timings decide nothing
+        @test I_(t_solve=1e-9, t_linearize=1.0) == (:newton, :I_newton)
+        # Newton whatever the spread; without Newton, a spread diagonal gives D'D scaling
+        @test I_(diagspread=Inf) == (:newton, :I_newton)
+        @test I_(diagspread=NLLSModel.REC_DIAGSPREAD, condition=NLLSModel.REC_NEWTON_CONDITION) == (:levenbergmarquardt_dtd, :I_dtd)
+        @test I_(diagspread=prevfloat(NLLSModel.REC_DIAGSPREAD), condition=NLLSModel.REC_NEWTON_CONDITION) == (:levenbergmarquardt, :I_lm)
         @test I_(diagspread=Inf, status=DampedLinearSolve.NotPositiveDefinite, condition=Inf) == (:levenbergmarquardt_dtd, :I_dtd)
         @test I_(diagspread=prevfloat(NLLSModel.REC_DIAGSPREAD), condition=Inf) == (:levenbergmarquardt, :I_lm)
     end
@@ -109,12 +110,12 @@ fixture("recommender")
         end
         @test (rec.reduction === :eliminate) == (spec.kind in (:schur_dense, :schur_sparse))
 
-        # Two calls agree on everything but the timings (and the iterator, where the timings decided it)
+        # Two calls agree on everything but the timings
         rec2 = NLLSModel.recommendoptimizer(model; numthreads=static(1))
         @test isequal(untimed(rec2.features), untimed(f))
         @test (rec2.formulation, rec2.reduction, rec2.storage, rec2.linsolver) == (rec.formulation, rec.reduction, rec.storage, rec.linsolver)
         @test rec2.fallback == rec.fallback
-        timingdecided(f) || @test rec2.iterator === rec.iterator
+        @test rec2.iterator === rec.iterator
         @test model.variables == start
     end
 
@@ -299,7 +300,8 @@ fixture("recommender")
         rec = NLLSModel.recommendoptimizer(linearmodel(scaledjacobian(3, 0.5, [1.0, 1e4, 1e-3])); numthreads=static(1))
         @test rec.features.condition < 4
         @test rec.features.diagspread ≈ 1e14
-        @test rec.formulation === :hessian && rec.iterator === :levenbergmarquardt_dtd
+        # Well conditioned, so Newton (undamped Newton is invariant to the scaling)
+        @test rec.formulation === :hessian && rec.iterator === :newton
         # Rank-deficient (exactly: x₁ - x₂ alone): the factorization fails, so Inf; the damped one does, and the rank test
         # finds J rank-deficient, so the normal equations
         rec = NLLSModel.recommendoptimizer(linearmodel([1.0 -1.0]); numthreads=static(1))
@@ -423,12 +425,13 @@ fixture("recommender")
         @test occursin("Schur complement", reason(NLLSModel.linsolver_reason; features=schur))
         @test occursin("static Hessian", reason(NLLSModel.linsolver_reason; features=recfeatures(hessiansystem=:static)))
         @test occursin("dense Hessian", reason(NLLSModel.linsolver_reason))
-        @test occursin("dogleg, which does not solve again", reason(NLLSModel.iterator_reason))
-        @test occursin("spread (largest / smallest), 1.0e7, is at least 1.0e6", reason(NLLSModel.iterator_reason; features=recfeatures(diagspread=1e7)))
+        @test occursin("is below 1.0e12: Newton (Gauss-Newton), undamped", reason(NLLSModel.iterator_reason))
+        dtd = reason(NLLSModel.iterator_reason; features=recfeatures(diagspread=1e7, condition=1e13))
+        @test occursin("Newton is not chosen because the condition estimate of the Jacobi-scaled Hessian, 1.0e13, is not below 1.0e12", dtd)
+        @test occursin("spread (largest / smallest), 1.0e7, is at least 1.0e6", dtd)
         lm = reason(NLLSModel.iterator_reason; features=recfeatures(status=DampedLinearSolve.Indefinite, condition=Inf, t_solve=1e-6))
-        @test occursin("dogleg is not chosen because the undamped solve returned Indefinite", lm)
-        @test occursin("Inf, is not below 1.0e8", lm)
-        @test occursin("a solve (1.0 μs) costs less than a linearization (10.0 μs)", lm)
+        @test occursin("Newton is not chosen because the undamped solve returned Indefinite", lm)
+        @test occursin("is below 1.0e6: Levenberg-Marquardt.", lm)
         # Times in the unit that reads best
         @test NLLSModel.fmttime(2.5e-8) == "25.0 ns"
         @test NLLSModel.fmttime(2.5e-5) == "25.0 μs"

@@ -272,8 +272,6 @@ scaledsigmamin(J) = last(scaledsvdvals(J))
 # The features that do not depend on timing
 untimed(f::NLLSModel.RecommenderFeatures) = Tuple(getfield(f, k) for k in fieldnames(NLLSModel.RecommenderFeatures) if !startswith(string(k), "t_"))
 
-# Whether the iterator was decided by the timings: every other test of dogleg's rule passes
-timingdecided(f::NLLSModel.RecommenderFeatures) = (t = NLLSModel.dogleg_tests(f); t.success && t.condition && t.diagspread)
 
 # Linearizes a Hessian system as SecondOrderOptimization does, at the model's current values
 function linearizehessian!(ls, fdf!, x0)

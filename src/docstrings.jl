@@ -619,12 +619,13 @@ evaluators. Then:
   one (what `linsolver = :auto` uses), but `:ldl` whenever a cost is not a residual, since the Hessian can then be
   indefinite; on the Jacobian path `:qr`, and `:cholesky` (of `JᵀJ`, formed from the Jacobian in one product) for the
   normal equations from the Jacobian.
-- **Iterator:** `:dogleg` when the undamped solve succeeded, the condition estimate is below $(REC_DOGLEG_CONDITION), the
-  diagonal's spread is below $(REC_DIAGSPREAD) and a solve takes at least as long as a linearization; otherwise
-  `:levenbergmarquardt_dtd` when the spread is at least $(REC_DIAGSPREAD); otherwise `:levenbergmarquardt`.
+- **Iterator:** `:newton` (undamped Gauss-Newton) when the undamped solve succeeded and the condition estimate is below
+  $(REC_NEWTON_CONDITION); otherwise `:levenbergmarquardt_dtd` when the diagonal's spread is at least $(REC_DIAGSPREAD);
+  otherwise `:levenbergmarquardt`.
 
-Every threshold is a starting value, not yet measured against benchmarks ($(REC_HESSIAN_SCATTER) and $(REC_NORMAL_MARGIN)
-too). The model's variables are not changed. A model whose cost, gradient or Hessian is not finite at its current values
+The Newton threshold, $(REC_NEWTON_CONDITION), was chosen from a benchmark sweep (SmoothOptimizerBenchmark's 13 problems,
+one thread); every other threshold is a starting value, not yet measured against benchmarks ($(REC_HESSIAN_SCATTER) and
+$(REC_NORMAL_MARGIN) too). The model's variables are not changed. A model whose cost, gradient or Hessian is not finite at its current values
 is an `ArgumentError`.
 
 The two work estimates count arithmetic only: not threads (the Hessian is filled cost by cost on Polyester's threads, the

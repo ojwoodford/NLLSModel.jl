@@ -4,13 +4,17 @@
 # undamped, from one evaluation of the Jacobian, to test its rank. The rules are pure functions of the features, below, so
 # that they can be tested without a model and without timing noise.
 
-# The thresholds of the rules. Every one is a starting value, not measured (rules.md 26); they are listed for measurement
-# in improvements.md item 25.
+# The thresholds of the rules. Every one but REC_NEWTON_CONDITION is a starting value, not measured (rules.md 26); they
+# are listed for measurement in improvements.md item 25.
 const REC_JACOBIAN_CONDITION = 1e12       # F: the Jacobian path at or above this condition estimate. Starting value, not measured.
-const REC_DOGLEG_CONDITION = 1e8      # I: dogleg only below this condition estimate. Starting value, not measured.
-const REC_DIAGSPREAD = 1e6            # I: dogleg only below, and D'D-scaled damping at or above, this spread of the
-                                      # Hessian's diagonal. Starting value, not measured.
-const REC_DOGLEG_SOLVE_RATIO = 1.0    # I: dogleg only when a solve costs at least this many linearizations. Starting
+const REC_NEWTON_CONDITION = 1e12     # I: undamped Newton (Gauss-Newton) when the undamped solve succeeded and the
+                                      # condition estimate is below this. Measured 2026-11-28: SmoothOptimizerBenchmark's
+                                      # 13 problems (151 cases), one thread, the pinned-against-best sweep of 2026-11-24/25
+                                      # (NLLSModel b7219b1, SecondOrderOptimization 4721ac5), scored offline with today's
+                                      # features; of 0, 1e2, 1e4, ..., 1e12 and Inf, the values within 1.02x of the best
+                                      # that also kept every problem's failures were {1e12}, so 1e12 (Inf was 0.7 % better
+                                      # overall but failed two bundle-adjustment cases).
+const REC_DIAGSPREAD = 1e6            # I: D'D-scaled damping at or above this spread of the Hessian's diagonal. Starting
                                       # value, not measured.
 const REC_INVERSE_ITERATIONS = 2      # Steps of inverse iteration in the condition estimate, and for the rank test's
                                       # direction. Starting value, not measured.
@@ -189,19 +193,14 @@ function rule_formulation(f::RecommenderFeatures)
     return (:jacobian, :F_illconditioned)
 end
 
-# The tests of dogleg's rule, each with whether it passed
-dogleg_tests(f::RecommenderFeatures) = (
-    success = f.status == Success,
-    condition = f.condition < REC_DOGLEG_CONDITION,
-    diagspread = f.diagspread < REC_DIAGSPREAD,
-    solvecost = f.t_solve >= REC_DOGLEG_SOLVE_RATIO * f.t_linearize,
-)
+# Whether rule I chooses Newton: the undamped solve succeeded and the condition estimate is below REC_NEWTON_CONDITION
+newton_ok(f::RecommenderFeatures) = f.status == Success && f.condition < REC_NEWTON_CONDITION
 
-# Rule I, the iterator: dogleg (which does not solve again after a rejected step, and has no scaling of its own and no
-# damping) when the solve is the expensive part and the system is well scaled and well conditioned; D'D-scaled
-# Levenberg-Marquardt when the diagonal is badly spread; otherwise Levenberg-Marquardt.
+# Rule I, the iterator: undamped Newton (Gauss-Newton, no damping and no trust region) when the undamped Hessian system
+# solved and is well conditioned; otherwise D'D-scaled Levenberg-Marquardt when the diagonal is badly spread; otherwise
+# Levenberg-Marquardt.
 function rule_iterator(f::RecommenderFeatures)
-    all(dogleg_tests(f)) && return (:dogleg, :I_dogleg)
+    newton_ok(f) && return (:newton, :I_newton)
     f.diagspread >= REC_DIAGSPREAD && return (:levenbergmarquardt_dtd, :I_dtd)
     return (:levenbergmarquardt, :I_lm)
 end
@@ -525,18 +524,15 @@ end
 function iterator_reason(rec::OptimizationRecommendation)
     f = rec.features
     rule = rec.rules.iterator
-    rule === :I_dogleg && return "The undamped solve succeeded, $(condition_text(f)), is below " *
-        "$(fmtnum(REC_DOGLEG_CONDITION)), the diagonal's spread (largest / smallest), $(fmtnum(f.diagspread)), is below " *
-        "$(fmtnum(REC_DIAGSPREAD)), and a solve costs at least a linearization: dogleg, which does not solve again after " *
-        "a rejected step."
-    rule === :I_dtd && return "The diagonal's spread (largest / smallest), $(fmtnum(f.diagspread)), is at least " *
-        "$(fmtnum(REC_DIAGSPREAD)): Levenberg-Marquardt with its damping scaled by the diagonal."
-    t = dogleg_tests(f)
-    failed = String[]
-    t.success || push!(failed, "the undamped solve returned $(f.status)")
-    t.condition || push!(failed, "$(condition_text(f)), is not below $(fmtnum(REC_DOGLEG_CONDITION))")
-    t.solvecost || push!(failed, "a solve ($(fmttime(f.t_solve))) costs less than a linearization ($(fmttime(f.t_linearize)))")
-    return "Levenberg-Marquardt: dogleg is not chosen because " * join(failed, ", and ") * "."
+    rule === :I_newton && return "The undamped solve succeeded and $(condition_text(f)), is below " *
+        "$(fmtnum(REC_NEWTON_CONDITION)): Newton (Gauss-Newton), undamped."
+    why = f.status == Success ? "$(condition_text(f)), is not below $(fmtnum(REC_NEWTON_CONDITION))" :
+        "the undamped solve returned $(f.status)"
+    rule === :I_dtd && return "Newton is not chosen because $why, and the diagonal's spread (largest / smallest), " *
+        "$(fmtnum(f.diagspread)), is at least $(fmtnum(REC_DIAGSPREAD)): Levenberg-Marquardt with its damping scaled by " *
+        "the diagonal."
+    return "Newton is not chosen because $why, and the diagonal's spread (largest / smallest), $(fmtnum(f.diagspread)), " *
+        "is below $(fmtnum(REC_DIAGSPREAD)): Levenberg-Marquardt."
 end
 
 # The equivalent call to `optimize!(model, options; ...)`, as lines of code
@@ -570,7 +566,7 @@ function Base.show(io::IO, ::MIME"text/plain", rec::OptimizationRecommendation)
     end
     printwrapped(io, "Measured once each, after a warm-up call: a cost evaluation $(fmttime(f.t_cost)), a linearization " *
         "$(fmttime(f.t_linearize)), an undamped solve $(fmttime(f.t_solve)). The thresholds are starting values, not " *
-        "measured.", 0)
+        "measured, but for the iterator's.", 0)
     println(io)
     println(io, "The same choices, by hand (with SecondOrderOptimization loaded):")
     (isnothing(rec.unfixed) || rec.unfixed isa Integer || rec.unfixed isa Type) ||
