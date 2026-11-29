@@ -445,6 +445,6 @@ end
     m = syncvars!(nls_all, x)
     @test m === prob && prob.variables == [SVector(v) for v in x]
     nls_list = NLLSNLSModel(prob; unfixed=[1, 3], numthreads=static(1))
-    syncvars!(prob, nls_list, [5.0, 6.0])
+    syncvars!(nls_list, [5.0, 6.0])
     @test prob.variables == [SVector(5.0), SVector(x[2]), SVector(6.0), SVector(x[4])]
 end

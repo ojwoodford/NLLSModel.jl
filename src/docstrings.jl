@@ -571,7 +571,6 @@ NLLSNLSModel
 
 """
     syncvars!(nlp, x::AbstractVector) -> Model
-    syncvars!(prob::Model, nlp, x::AbstractVector) -> Model
 
 Copies the flat solution vector `x` back into the problem's `variables` array,
 taking unfixed variable subsets and block variable structures into account.
