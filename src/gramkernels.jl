@@ -402,7 +402,8 @@ end
 end
 
 # dispatch on it (the run-time-size autodiff path) stays fast.
-function addsys!(b, A, g, H::GramLazy{T, <:Adjoint{<:Any, <:StaticVector}}) where T
+# A static Jacobian's gu is static (J'r formed); a LazyJtr belongs to the run-time-sized method above, so the two never overlap
+function addsys!(b, A, g, H::GramLazy{T, <:Adjoint{<:Any, <:StaticVector}, <:StaticVector}) where T
     u = parent(H.J)
     n = length(b)
     @inbounds @simd for i in 1:n
@@ -418,7 +419,7 @@ function addsys!(b, A, g, H::GramLazy{T, <:Adjoint{<:Any, <:StaticVector}}) wher
 end
 
 # Several rows into a single-variable system: the lower triangle, column j's weighted entries held while the column is added
-function addsys!(b, A, g, H::GramLazy{T, <:StaticMatrix}) where T
+function addsys!(b, A, g, H::GramLazy{T, <:StaticMatrix, <:StaticVector}) where T
     J = H.J
     M, n = size(J)
     @inbounds @simd for i in 1:n
