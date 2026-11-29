@@ -297,9 +297,6 @@ function precompile_workload()
         builder() # on its own as well, as the extension's workload calls it (a dynamic call: compiled standalone)
         precompile_case(builder, keywords, jacobian)
     end
-    for builder in (() -> precompile_chain(4), precompile_ba)
-        show(IOBuffer(), MIME("text/plain"), recommendoptimizer(builder(); numthreads = static(1)))
-    end
     precompile_flat(precompile_chain(4))
     precompile_flat(precompile_runtime_single())
     return nothing
