@@ -1,36 +1,27 @@
-# Native kernels for the gradient and Gauss-Newton Hessian of one residual (A1).
+# The gradient and Gauss-Newton Hessian of one residual, and the kernels of J'r.
 #
-#     gramgrad!(H, g, J, r, dc, c2)
-#
-# computes, in one pass,
+# For a residual `r` (length M) with Jacobian `J` (M × n), robust weights `dc` (the kernel's first derivative) and `c2`
+# (its positive semi-definite second-order weight, `c2 = d2c == 0 ? 0 : max(2 * d2c, -dc / (3 * sqres))`):
 #
 #     g = dc * (J' * r)
 #     H = dc * (J' * J) + c2 * (J' * r) * (J' * r)'
 #
-# where `J` is the `M × n` Jacobian and `r` the length-`M` residual. `dc` is the first derivative of the robust kernel and
-# `c2` its (positive semi-definite) second-order weight, `c2 = d2c == 0 ? 0 : max(2 * d2c, -dc / (3 * sqres))`.
+# Neither is formed: `computerescostgradhess` returns them lazily (`GramLazy`, `LazyJtr`, `AdaptiveLazy`, below), static
+# Jacobians and run-time-sized ones alike, and each system adds the entries as it computes them: one triangle of a
+# single-variable system (`addsys!`), the blocks of a multi-variable one (`updatesymA!`), the values of a static fold
+# (`addhess`). Everything done for one cost is single-threaded and allocates nothing: no BLAS, no threads.
 #
-# Contract
-# - `H` is written as a FULL symmetric matrix (both triangles, `H == H'` exactly) and is completely overwritten, whatever
-#   it held before. `updatesymA!` adds whole diagonal blocks and reads the upper triangle of off-diagonal blocks, so a
-#   lower triangle alone is not enough. `g` is completely overwritten too.
-# - No BLAS, no threads, no allocation. Everything done for one cost is single-threaded: costs are evaluated from
-#   several threads at once, so any threading (BLAS included) inside one cost competes with the outer loop.
-# - Wrong sizes throw `DimensionMismatch`.
-#
-# Kernels (the full static multiply, kernel 1, is `gramgrad` below, which works on static arrays and returns static arrays).
-# For the dynamic ones, `gram_kernel` / `jtr_kernel` choose in this order:
-# 2. static-column kernel: `J` is a `Matrix` of `Float32`/`Float64` and `r` an `SVector{M}` with `M <= MAX_STATIC_ROWS`;
+# `jtr!(g, J, r)` (J'r into `g`, the Jacobian path's gradient) chooses its kernel by `jtr_kernel`, in this order:
+# 1. static-column kernel: `J` is a `Matrix` of `Float32`/`Float64` and `r` an `SVector{M}` with `M <= MAX_STATIC_ROWS`;
 #    `J` is viewed as `n` static columns and the dot products are unrolled.
-# 3. plain loops when `J` has a single column (`n == 1`), whatever the types: a column of many rows is a single dot
+# 2. plain loop when `J` has a single column (`n == 1`), whatever the types: a column of many rows is a single dot
 #    product, which the plain loop does 2 to 4 times faster than `@turbo` (measured on an Apple M1 Pro, 100 to 1000 rows).
-# 4. `@turbo` kernel: every array is a strided array of the same hardware float type (`Array`s and unit-range views of
-#    them): a `Vector` residual with a `Matrix` Jacobian, for instance. `@turbo` needs arrays with a memory address.
-# 5. plain loops (`@fastmath @inbounds @simd`) for anything else: an `Adjoint`, a non-contiguous view, another element type, and
-#    an `SVector` longer than `MAX_STATIC_ROWS` or an `MVector` of any length with a `Matrix` Jacobian. These are the
-#    intended path, not a gap: nothing is copied and `@turbo` is not offered the types it cannot address.
-# `@fastmath` lets the compiler assume finite values, so the plain kernels are tested to still carry a `NaN` or `Inf`
-# in `J` or `r` through to `g` and `H` (the optimizer terminates on a non-finite gradient).
+# 3. `@turbo` kernel: every array is a strided array of the same hardware float type (`Array`s and unit-range views of
+#    them). `@turbo` needs arrays with a memory address.
+# 4. plain loop (`@fastmath @inbounds @simd`) for anything else: an `Adjoint`, a non-contiguous view, another element
+#    type, an `SVector` longer than `MAX_STATIC_ROWS` or an `MVector` with a `Matrix` Jacobian.
+# `@fastmath` lets the compiler assume finite values, so the plain kernel is tested to still carry a `NaN` or `Inf` in `J`
+# or `r` through to `g`.
 
 const GramFloat = Union{Float32, Float64}
 const _GramIdx = Union{Base.Slice{Base.OneTo{Int}}, UnitRange{Int}}
@@ -43,17 +34,9 @@ turbo_ok(::Type{<:StridedGram{T, 2}}, ::Type{<:StridedGram{T, 1}}, ::Type{<:Stri
 staticcols_ok(::Type, ::Type) = false
 staticcols_ok(::Type{Matrix{T}}, ::Type{<:SVector{M, T}}) where {T <: GramFloat, M} = M <= MAX_STATIC_ROWS
 
-@noinline function gram_size_error(H, g, J, r)
-    throw(DimensionMismatch("gramgrad!: J is $(size(J, 1))x$(size(J, 2)), r has length $(length(r)), g has length $(length(g)), H is $(size(H, 1))x$(size(H, 2))"))
-end
 
-@inline function gram_check(H, g, J, r)
-    M, n = size(J)
-    (length(r) == M && length(g) == n && size(H, 1) == n && size(H, 2) == n) || gram_size_error(H, g, J, r)
-    return M, n
-end
 
-# Which dynamic kernel runs: :staticcols, :turbo or :plain (see the contract at the top)
+# Which kernel of J'r runs: :staticcols, :turbo or :plain (see the top); the predicate is written for a 2-D first argument
 @inline function gram_kernel(H, g, J, r)
     staticcols_ok(typeof(J), typeof(r)) && return :staticcols
     size(J, 2) == 1 && return :plain
@@ -77,58 +60,9 @@ function jtr!(g, J, r)
     return g
 end
 
-function gramgrad!(H, g, J, r, dc, c2)
-    gram_check(H, g, J, r)
-    T = eltype(H)
-    dcT, c2T = convert(T, dc), convert(T, c2)
-    kernel = gram_kernel(H, g, J, r)
-    if kernel === :staticcols
-        gram_staticcols!(H, g, J, r, dcT, c2T)
-    elseif kernel === :turbo
-        gram_turbo!(H, g, J, r, dcT, c2T)
-    else
-        gram_plain!(H, g, J, r, dcT, c2T)
-    end
-    return H
-end
 
-# Scalar residual: J is the transposed gradient and r a number, so J'J = ∇∇' and J'r = r∇
-function gramgrad!(H, g, J::Adjoint{<:Any, <:AbstractVector}, r::Number, dc, c2)
-    ∇ = parent(J)
-    n = length(∇)
-    (length(g) == n && size(H, 1) == n && size(H, 2) == n) || gram_size_error(H, g, J, r)
-    T = eltype(H)
-    s = convert(T, dc + c2 * r * r)
-    f = convert(T, dc * r)
-    @inbounds for i in 1:n
-        g[i] = f * ∇[i]
-        si = s * ∇[i]
-        for j in 1:i
-            v = si * ∇[j]
-            H[i, j] = v
-            H[j, i] = v
-        end
-    end
-    return H
-end
 
-# Mirror the weighted lower triangle: H[i, j] = dc * H[i, j] + c2 * gu[i] * gu[j], written to both triangles
-@inline function gram_weight_mirror!(H, gu, n, dc, c2)
-    @inbounds for i in 1:n
-        gi = c2 * gu[i]
-        for j in 1:i
-            v = muladd(gi, gu[j], dc * H[i, j])
-            H[i, j] = v
-            H[j, i] = v
-        end
-    end
-end
 
-@inline function gram_scale!(g, n, dc)
-    @inbounds for i in 1:n
-        g[i] *= dc
-    end
-end
 
 # ---- Plain loops ----
 function jtr_plain!(g, J, r)
@@ -142,21 +76,6 @@ function jtr_plain!(g, J, r)
     end
 end
 
-function gram_plain!(H, g, J, r, dc, c2)
-    M, n = size(J)
-    jtr_plain!(g, J, r)
-    @inbounds for i in 1:n
-        for j in 1:i
-            acc = zero(eltype(H))
-            @fastmath @simd for k in 1:M
-                acc += J[k, i] * J[k, j]
-            end # COV_EXCL_LINE
-            H[i, j] = acc
-        end
-    end
-    gram_weight_mirror!(H, g, n, dc, c2)
-    gram_scale!(g, n, dc)
-end
 
 # ---- @turbo ----
 function jtr_turbo!(g, J, r)
@@ -170,21 +89,6 @@ function jtr_turbo!(g, J, r)
     end
 end
 
-function gram_turbo!(H, g, J, r, dc, c2)
-    M, n = size(J)
-    jtr_turbo!(g, J, r)
-    for i in 1:n
-        @turbo for j in 1:i
-            acc = zero(eltype(H))
-            for k in 1:M
-                acc += J[k, i] * J[k, j]
-            end
-            H[i, j] = acc
-        end
-    end
-    gram_weight_mirror!(H, g, n, dc, c2)
-    gram_scale!(g, n, dc)
-end
 
 # ---- Static columns ----
 @inline staticcols(J::Matrix{T}, ::SVector{M, T}) where {T, M} = reinterpret(reshape, SVector{M, T}, J)
@@ -196,38 +100,7 @@ function jtr_staticcols!(g, J, r)
     end
 end
 
-function gram_staticcols!(H, g, J, r, dc, c2)
-    cols = staticcols(J, r)
-    n = size(J, 2)
-    jtr_staticcols!(g, J, r)
-    @inbounds for i in 1:n
-        ci = cols[i]
-        gi = c2 * g[i]
-        for j in 1:i
-            v = muladd(gi, g[j], dc * dot(ci, cols[j]))
-            H[i, j] = v
-            H[j, i] = v
-        end
-    end
-    gram_scale!(g, n, dc)
-end
 
-# ---- Kernel 1: full static multiply ----
-# Same quantities for a static Jacobian, returning static arrays (the compiler unrolls and fuses everything)
-function gramgrad(J, r, dc, c2)
-    g = J' * r
-    H = J' * J
-    if dc != 1
-        H *= dc
-    end
-    if c2 != 0
-        H += (c2 * g) * g'
-    end
-    if dc != 1
-        g *= dc
-    end
-    return g, H
-end
 
 # ---- The product returned lazily ----
 # dc * J'J + c2 * gu gu' of one cost, not formed: an `AbstractMatrix` whose entries are computed where they are read, so
@@ -300,12 +173,236 @@ end
     return cost, g, adaptivelazy(Hkk, w, GramLazy{T, typeof(J), typeof(gu), T}(J, gu, convert(T, dc), convert(T, c2)))
 end
 
+# ---- The lazy product of a run-time-sized Jacobian ----
+# J'r scaled by `s`, not stored: entry j is computed where it is read. `J` is a `Matrix` (or any matrix) with `r` a vector,
+# or the adjoint of a vector with `r` a number. It aliases the cost's `J` and `r`.
+struct LazyJtr{T, JT, RT} <: AbstractVector{T}
+    J::JT
+    r::RT
+    s::T
+end
+Base.size(v::LazyJtr) = (size(v.J, 2),)
+# The number of rows: a constant when the residual is a static vector, so the loops over rows unroll
+@inline jrows(J, r) = size(J, 1)
+@inline jrows(J, ::StaticVector{M}) where M = M
+@inline jrows(J, ::Number) = 1
+@inline function jtrcol(J, r, j)
+    a = zero(promote_type(eltype(J), eltype(r)))
+    @inbounds @simd for k in 1:jrows(J, r)
+        a = muladd(J[k, j], r[k], a)
+    end # COV_EXCL_LINE
+    return a
+end
+@inline jtrcol(J::Adjoint{<:Any, <:AbstractVector}, r::Number, j) = @inbounds parent(J)[j] * r
+@inline Base.getindex(v::LazyJtr{T}, j::Int) where T = convert(T, v.s * jtrcol(v.J, v.r, j))
+
+# The product dc J'J + c2 gu gu' of a run-time-sized Jacobian, with gu = J'r lazy and c2 always a T
+@inline function dynamicgram(J, r, dc, c2)
+    T = eltype(J)
+    gu = LazyJtr(J, r, one(T))
+    return GramLazy{T, typeof(J), typeof(gu), T}(J, gu, convert(T, dc), convert(T, c2))
+end
+# Read entry by entry (block storage, a static fold): the rank-1 term only where c2 is not zero
+@inline function Base.getindex(G::GramLazy{T, <:Any, <:LazyJtr}, i::Int, j::Int) where T
+    J, r = G.J, G.gu.r
+    s = zero(T)
+    @inbounds @simd for k in 1:jrows(J, r)
+        s = muladd(J[k, i], J[k, j], s)
+    end # COV_EXCL_LINE
+    v = G.dc * s
+    iszero(G.c2) && return v
+    return @inbounds muladd(G.c2, G.gu[i] * G.gu[j], v) # gu[i] gu[j] commutes exactly, so H[i, j] == H[j, i]
+end
+
+# A block of it into a block of a multi-variable system (`updatesymA!`): read entry by entry in a plain loop
+@inline function addlazyblock!(dest, a::GramLazy{T, <:Any, <:LazyJtr}, ri, rj) where T
+    @inbounds for (jj, j) in enumerate(rj), (ii, i) in enumerate(ri)
+        dest[ii, jj] += a[i, j]
+    end
+    return nothing
+end
+
+# Into a multi-variable system: the blocks `updatesymA!` (src/linearsystem.jl) adds, each read entry by entry in a plain loop
+function updatesymA!(A, a::GramLazy{<:Any, <:Any, <:LazyJtr}, sizes::Tuple, varflags, blockindices)
+    # Update the blocks in the problem
+    loffseti = static(0)
+    @unroll for i in 1:MAX_ARGS # COV_EXCL_LINE
+        if i <= length(sizes) && bitiset(varflags, i)
+            nvi = sizes[i]
+            rangei = blockrange(loffseti + static(1), nvi)
+            loffseti += nvi
+            @inbounds addlazyblock!(block(A, blockindices[i], blockindices[i], nvi, nvi), a, rangei, rangei)
+
+            loffsetj = static(0)
+            @unroll for j in 1:i-1 # COV_EXCL_LINE
+                if bitiset(varflags, j)
+                    @inbounds nvj = sizes[j]
+                    rangej = blockrange(loffsetj + static(1), nvj)
+                    loffsetj += nvj
+                    if @inbounds blockindices[i] >= blockindices[j] # Make sure the block matrix is lower triangular
+                        @inbounds addlazyblock!(block(A, blockindices[i], blockindices[j], nvi, nvj), a, rangei, rangej)
+                    else
+                        @inbounds addlazyblock!(block(A, blockindices[j], blockindices[i], nvj, nvi), a, rangej, rangei)
+                    end
+                end
+            end # COV_EXCL_LINE
+        end
+    end # COV_EXCL_LINE
+end
+
+# The gradient of an adaptive residual whose kernel is optimized: the kernel parameters', then the variables' (lazy)
+struct AdaptiveGrad{T, NK, KT, GT} <: AbstractVector{T}
+    gk::KT
+    gv::GT
+end
+@inline adaptivegrad(gk, gv) = AdaptiveGrad{promote_type(eltype(gk), eltype(gv)), length(gk), typeof(gk), typeof(gv)}(gk, gv)
+Base.size(g::AdaptiveGrad{T, NK}) where {T, NK} = (NK + length(g.gv),)
+@inline Base.getindex(g::AdaptiveGrad{T, NK}, i::Int) where {T, NK} = i <= NK ? convert(T, @inbounds g.gk[i]) : convert(T, @inbounds g.gv[i - NK])
+
+# A run-time-sized Jacobian into a dynamic single-variable system: the lower triangle, each entry computed as it is added,
+# and J'r column by column as it is needed; mirrored once per evaluation (`finish!`). One row (a 1 × n `Matrix`, or the
+# adjoint of a vector) is a rank-1 update, (dc + c2 r²) u u'; several rows are dot products of columns, with the rank-1
+# term folded into the weights, Σₖ J[k, i] (dc J[k, j] + c2 gu[j] r[k]), only when c2 is not zero (tested once per cost).
+@inline onerow(J::Matrix, r) = jrows(J, r) == 1
+@inline onerow(J::Adjoint{<:Any, <:AbstractVector}, r) = true
+@inline onerow(J, r) = false
+@inline rowentry(J::Matrix, i) = @inbounds J[i]
+@inline rowentry(J::Adjoint{<:Any, <:AbstractVector}, i) = @inbounds parent(J)[i]
+@inline firstres(r::Number) = r
+@inline firstres(r) = @inbounds r[1]
+function addsys!(b, A, g::LazyJtr, H::GramLazy{T, <:Any, <:LazyJtr}) where T
+    J, r = H.J, H.gu.r
+    n = size(J, 2)
+    dc, c2 = H.dc, H.c2
+    # The arithmetic of each entry is that of the formed product (the kernels this replaced), rounding included:
+    # one row of a Matrix dc (u[i] u[j]), the adjoint of a vector (s u[i]) u[j] with s = dc + c2 r², several rows
+    # dc times a sequential sum; the gradient dc (J'r)[j]
+    if J isa Adjoint{<:Any, <:AbstractVector}
+        r1 = firstres(r)
+        s, f = dc + c2 * r1 * r1, dc * r1
+        @inbounds for j in 1:n
+            uj = rowentry(J, j)
+            b[j] += f * uj
+            @simd for i in j:n
+                A[i, j] += (s * rowentry(J, i)) * uj
+            end # COV_EXCL_LINE
+        end
+        return nothing
+    end
+    if onerow(J, r) && iszero(c2)
+        r1 = firstres(r)
+        @inbounds for j in 1:n
+            uj = rowentry(J, j)
+            b[j] += dc * (uj * r1)
+            @simd for i in j:n
+                A[i, j] += dc * (rowentry(J, i) * uj)
+            end # COV_EXCL_LINE
+        end
+        return nothing
+    end
+    M = jrows(J, r)
+    # `@turbo` by column where every array is strided and of one float type (measured faster than the plain loop by more
+    # than 1.3 times at 16 rows and 72 inputs on Julia 1.10), the plain loop otherwise
+    turbo = turbo_ok(typeof(A), typeof(r), typeof(J), typeof(r))
+    if turbo
+        gradient_turbo!(b, J, r, n, M, dc)
+    else
+        @inbounds for j in 1:n
+            b[j] += dc * jtrseq(J, r, j, M)
+        end
+    end
+    if iszero(c2)
+        @inbounds for j in 1:n
+            turbo ? gramcolumn_turbo!(A, J, r, j, n, M, dc, zero(T), Val(false)) : gramcolumn!(A, J, r, j, n, M, dc, zero(T), Val(false))
+        end
+    else
+        @inbounds for j in 1:n
+            cj = c2 * jtrseq(J, r, j, M)
+            turbo ? gramcolumn_turbo!(A, J, r, j, n, M, dc, cj, Val(true)) : gramcolumn!(A, J, r, j, n, M, dc, cj, Val(true))
+        end
+    end
+    return nothing
+end
+# b += dc J'r with the loops of `jtr_turbo!`, so the sums are those of the formed gradient
+function gradient_turbo!(b, J, r, n, M, dc)
+    @turbo for i in 1:n
+        acc = zero(eltype(J))
+        for k in 1:M
+            acc += J[k, i] * r[k]
+        end
+        b[i] += dc * acc
+    end
+    return nothing
+end
+# (J'r)[j] as a sequential sum, the order of the formed product's kernels
+@inline function jtrseq(J, r, j, M)
+    a = zero(promote_type(eltype(J), eltype(r)))
+    @inbounds for k in 1:M
+        a = muladd(J[k, j], r[k], a)
+    end
+    return a
+end
+
 # One row's lazy product into a dynamic single-variable system: the lower triangle, each entry computed as it is added
 # (dc u[i] u[j] + c2 gu[i] gu[j]); the system is mirrored once per evaluation (`finish!`). A static one is folded in
 # values by the counterparts of these (`addhess`, src/staticfold.jl). These are methods of
 # `addsys!` rather than of `updatesymlinearsystem!`, so that the latter's method table is unchanged and a run-time
+
+# The same with `@turbo`, which vectorizes over the entries of the column
+function gramcolumn_turbo!(A, J, r, j, n, M, dc, cj, ::Val{C2}) where C2
+    if C2
+        @turbo for i in j:n
+            acc = zero(eltype(A))
+            for k in 1:M
+                acc += J[k, i] * (cj * r[k] + dc * J[k, j])
+            end
+            A[i, j] += acc
+        end
+    else
+        @turbo for i in j:n
+            acc = zero(eltype(A))
+            for k in 1:M
+                acc += J[k, i] * J[k, j]
+            end
+            A[i, j] += dc * acc
+        end
+    end
+    return nothing
+end
+# Column j of the lower triangle, four entries at a time (each column of J read once for four dot products): with C2,
+# the weights dc J[k, j] + cj r[k] (cj = c2 gu[j]) and the sum added as it is; without, dc times the sum of J[k, i] J[k, j]
+@inline function gramcolumn!(A, J, r, j, n, M, dc, cj, ::Val{C2}) where C2
+    T = typeof(dc)
+    i = j
+    @inbounds while i + 3 <= n
+        s1 = s2 = s3 = s4 = zero(T)
+        @simd for k in 1:M
+            w = C2 ? muladd(cj, r[k], dc * J[k, j]) : J[k, j]
+            s1 = muladd(J[k, i], w, s1)
+            s2 = muladd(J[k, i + 1], w, s2)
+            s3 = muladd(J[k, i + 2], w, s3)
+            s4 = muladd(J[k, i + 3], w, s4)
+        end # COV_EXCL_LINE
+        A[i, j] = C2 ? A[i, j] + s1 : muladd(dc, s1, A[i, j])
+        A[i + 1, j] = C2 ? A[i + 1, j] + s2 : muladd(dc, s2, A[i + 1, j])
+        A[i + 2, j] = C2 ? A[i + 2, j] + s3 : muladd(dc, s3, A[i + 2, j])
+        A[i + 3, j] = C2 ? A[i + 3, j] + s4 : muladd(dc, s4, A[i + 3, j])
+        i += 4
+    end
+    @inbounds while i <= n
+        s = zero(T)
+        @simd for k in 1:M
+            w = C2 ? muladd(cj, r[k], dc * J[k, j]) : J[k, j]
+            s = muladd(J[k, i], w, s)
+        end # COV_EXCL_LINE
+        A[i, j] = C2 ? A[i, j] + s : muladd(dc, s, A[i, j])
+        i += 1
+    end
+    return nothing
+end
+
 # dispatch on it (the run-time-size autodiff path) stays fast.
-function addsys!(b, A, g, H::GramLazy{T, <:Adjoint}) where T
+function addsys!(b, A, g, H::GramLazy{T, <:Adjoint{<:Any, <:StaticVector}}) where T
     u = parent(H.J)
     n = length(b)
     @inbounds @simd for i in 1:n

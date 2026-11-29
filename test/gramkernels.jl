@@ -6,7 +6,8 @@ fixture("allocations", "gramkernels")
 
 # A1: the native gradient and Gauss-Newton Hessian kernels
 @testset "gramkernels.jl" begin
-    gram = NLLSModel.gramgrad!
+    # item 36: the dynamic kernels were replaced by the lazy product, accumulated as it is computed (`lazyaccum`); the
+    # assertions on them run on it
     reference(J, r, dc, c2) = (dc * (J' * r), dc * (J' * J) + c2 * (J' * r) * (J' * r)')
     rng = MersenneTwister(7)
 
@@ -16,18 +17,19 @@ fixture("allocations", "gramkernels")
             r = randn(rng, T, M)
             g_ref, H_ref = reference(Float64.(J), Float64.(r), dc, c2)
             tol = T === Float64 ? 1e-12 : 1e-4
-            # Every kernel: static columns (SVector r), @turbo (Vector r), plain loops (non-strided J)
+            # Every accumulation: static rows (SVector r), @turbo (Vector r), plain loops (non-strided J)
             variants = Any[(Matrix(J), copy(r))]
             M <= NLLSModel.MAX_STATIC_ROWS && push!(variants, (Matrix(J), SVector{M, T}(r)))
             M > NLLSModel.MAX_STATIC_ROWS && push!(variants, (Matrix(J), SVector{M, T}(r))) # Above the row limit: not strided, so plain loops
-            push!(variants, (collect(J')', r)) # An Adjoint (plain loops)
+            push!(variants, (collect(J')', r)) # An Adjoint of a Matrix (plain loops)
+            M == 1 && push!(variants, (collect(vec(J))', r[1])) # One row as the adjoint of a vector and a number
             for (Jv, rv) in variants
-                H = fill(T(NaN), n, n)
-                g = fill(T(NaN), n)
-                gram(H, g, Jv, rv, dc, c2)
-                @test H == H' # Exactly symmetric and fully overwritten
+                g, H = lazyaccum(Jv, rv, dc, c2)
+                G = Matrix(NLLSModel.dynamicgram(Jv, rv, dc, c2))
+                @test H == H' && G == G' # Exactly symmetric, read in either order
                 @test all(isfinite, H) && all(isfinite, g)
                 @test isapprox(Float64.(H), H_ref; rtol=tol, atol=tol * max(1, maximum(abs, H_ref)))
+                @test isapprox(Float64.(G), H_ref; rtol=tol, atol=tol * max(1, maximum(abs, H_ref)))
                 @test isapprox(Float64.(g), g_ref; rtol=tol, atol=tol * max(1, maximum(abs, g_ref)))
             end
         end
@@ -48,47 +50,24 @@ fixture("allocations", "gramkernels")
         @test kernel(zeros(Float32, 3, 5), zeros(Float64, 3)) == :plain # Mixed element types
     end
 
-    @testset "inference, allocation and sizes" begin
+    @testset "inference and allocation" begin
         J = randn(rng, 12, 9); r = randn(rng, 12); H = zeros(9, 9); g = zeros(9)
         rs = SVector{12, Float64}(r)
         for rv in (r, rs)
-            @inferred gram(H, g, J, rv, 0.3, -0.05)
-            gram(H, g, J, rv, 0.3, -0.05)
-            @test (@allocated gram(H, g, J, rv, 0.3, -0.05)) == 0
+            @inferred lazyaccum!(g, H, J, rv, 0.3, -0.05)
+            @test allocs_warm(lazyaccum!, g, H, J, rv, 0.3, -0.05) == 0
         end
         Jt = collect(J')'
-        gram(H, g, Jt, r, 0.3, 0.0)
-        @test allocs_warm(gram, H, g, Jt, r, 0.3, 0.0) == 0
-        @test_throws DimensionMismatch gram(H, g, J, zeros(11), 1.0, 0.0)
-        @test_throws DimensionMismatch gram(H, zeros(8), J, r, 1.0, 0.0)
-        @test_throws DimensionMismatch gram(zeros(9, 8), g, J, r, 1.0, 0.0)
-        @test_throws DimensionMismatch gram(H, g, J, rs[1:11], 1.0, 0.0)
-        # Views of a larger buffer (as used for adaptive kernels) are written in place
-        Hb = fill(NaN, 11, 11); gb = fill(NaN, 11)
-        gram(view(Hb, 3:11, 3:11), view(gb, 3:11), J, r, 0.3, 0.0)
-        gram(H, g, J, r, 0.3, 0.0)
-        @test Hb[3:11, 3:11] == H && gb[3:11] == g
-        @test all(isnan, Hb[1:2, :]) && all(isnan, gb[1:2])
+        @test allocs_warm(lazyaccum!, g, H, Jt, r, 0.3, 0.0) == 0
     end
 
     @testset "scalar residual" begin
         ∇ = randn(rng, 7); r = 0.7
         for (dc, c2) in ((1.0, 0.0), (0.3, -0.05))
-            H = fill(NaN, 7, 7); g = fill(NaN, 7)
-            gram(H, g, ∇', r, dc, c2)
-            @test allocs_warm(gram, H, g, ∇', r, dc, c2) == 0
+            g, H = lazyaccum(∇', r, dc, c2)
+            @test allocs_warm(lazyaccum!, zeros(7), zeros(7, 7), ∇', r, dc, c2) == 0
             g_ref, H_ref = reference(reshape(∇, 1, 7), [r], dc, c2)
             @test H ≈ H_ref && g ≈ g_ref && H == H'
-        end
-    end
-
-    @testset "static multiply (kernel 1)" begin
-        J = randn(rng, SMatrix{5, 3, Float64}); r = randn(rng, SVector{5, Float64})
-        for (dc, c2) in ((1.0, 0.0), (0.3, 0.0), (0.3, -0.05))
-            g, H = NLLSModel.gramgrad(J, r, dc, c2)
-            g_ref, H_ref = reference(J, r, dc, c2)
-            @test g ≈ g_ref && H ≈ H_ref
-            @test g isa SVector && H isa SMatrix
         end
     end
 end
@@ -154,8 +133,9 @@ end
     for (M, kernel, flags) in ((3, NoRobust(), static(2)), (9, Huber2oKernel(0.5), static(2)))
         res = GramRes{M, typeof(kernel)}(zeros(M), kernel)
         jac = zeros(M, 5); r = zeros(M)
-        for (f, args) in ((NLLSModel.computerescostgradhess_dynamic, (flags, kernel, NLLSModel.staticresidual(r, res), jac, 1.0)),
-                          (NLLSModel.gramgrad!, (zeros(5, 5), zeros(5), jac, NLLSModel.staticresidual(r, res), 1.0, 0.0)))
+        rr = NLLSModel.staticresidual(r, res)
+        for (f, args) in ((NLLSModel.computerescostgradhess_dynamic, (flags, kernel, rr, jac, 1.0)),
+                          (NLLSModel.addsys!, (zeros(5), zeros(5, 5), NLLSModel.LazyJtr(jac, rr, 1.0), NLLSModel.dynamicgram(jac, rr, 1.0, 0.0))))
             for (ci, _) in Base.code_typed(f, typeof.(args); optimize=true)
                 txt = sprint(show, ci)
                 @test !occursin("BLAS", txt) && !occursin("mul!", txt) && !occursin("gemm", txt) && !occursin("gemv", txt)
@@ -400,14 +380,13 @@ end
         gu = Float64.(J)' * Float64.(r)
         g_ref = dc * gu
         H_ref = dc * (Float64.(J)' * Float64.(J)) + c2 * gu * gu'
-        Hp, gp = zeros(T, n, n), zeros(T, n)
-        Ht, gt = zeros(T, n, n), zeros(T, n)
-        NLLSModel.gram_plain!(Hp, gp, J, r, T(dc), T(c2))
-        NLLSModel.gram_turbo!(Ht, gt, J, r, T(dc), T(c2))
+        # item 36: the accumulation's plain loops (an Adjoint of a Matrix) and its @turbo loops (Matrix and Vector)
+        gp, Hp = lazyaccum(collect(J')', r, T(dc), T(c2))
+        gt, Ht = lazyaccum(J, r, T(dc), T(c2))
         @test isapprox(Float64.(Hp), H_ref; rtol=tol, atol=tol * max(1, maximum(abs, H_ref)))
         @test isapprox(Float64.(gp), g_ref; rtol=tol, atol=tol * max(1, maximum(abs, g_ref)))
         @test isapprox(Hp, Ht; rtol=10tol, atol=10tol * max(1, maximum(abs, Ht)))
-        @test Hp == Hp' # Still exactly symmetric under @fastmath
+        @test Hp == Hp'
         jp, jt = zeros(T, n), zeros(T, n)
         NLLSModel.jtr_plain!(jp, J, r); NLLSModel.jtr_turbo!(jt, J, r)
         @test isapprox(Float64.(jp), gu; rtol=tol, atol=tol * max(1, maximum(abs, gu)))
@@ -415,15 +394,17 @@ end
     end
 end
 
-@testset "F2: a NaN or Inf reaches g and H through the plain kernels, $T, $bad" for T in (Float64, Float32), bad in (NaN, Inf, -Inf)
+@testset "F2: a NaN or Inf reaches g and H, $T, $bad" for T in (Float64, Float32), bad in (NaN, Inf, -Inf)
     rng = MersenneTwister(62)
     M, n, c = 17, 6, 3
     dc, c2 = T(0.3), T(-0.05)
-    # Each runs a plain kernel: called directly, through gramgrad! on an SVector{17} residual and on an Adjoint Jacobian
-    runs = (("gram_plain!", (H, g, J, r) -> NLLSModel.gram_plain!(H, g, J, r, dc, c2)),
-            ("gramgrad!, SVector{17}", (H, g, J, r) -> NLLSModel.gramgrad!(H, g, J, SVector{17, T}(r), dc, c2)),
-            ("gramgrad!, MVector{17}", (H, g, J, r) -> NLLSModel.gramgrad!(H, g, J, MVector{17, T}(r), dc, c2)),
-            ("gramgrad!, Adjoint", (H, g, J, r) -> NLLSModel.gramgrad!(H, g, collect(J')', r, dc, c2)))
+    # item 36: each runs the lazy accumulation (`lazyaccum`): @turbo on a Vector residual, the plain loops on an SVector{17}
+    # and an MVector{17} residual and on an Adjoint Jacobian
+    lz(H, g, J, r) = ((gg, HH) = lazyaccum(J, r, dc, c2); copyto!(g, gg); copyto!(H, HH))
+    runs = (("Vector", (H, g, J, r) -> lz(H, g, J, r)),
+            ("SVector{17}", (H, g, J, r) -> lz(H, g, J, SVector{17, T}(r))),
+            ("MVector{17}", (H, g, J, r) -> lz(H, g, J, MVector{17, T}(r))),
+            ("Adjoint", (H, g, J, r) -> lz(H, g, collect(J')', r)))
     @testset "$name, bad entry in J" for (name, run) in runs
         J = randn(rng, T, M, n); r = randn(rng, T, M)
         J[5, c] = bad
@@ -454,8 +435,7 @@ end
     @testset "a single column (routed to plain)" begin
         J = randn(rng, T, 100, 1); r = randn(rng, T, 100)
         J[40, 1] = bad
-        H, g = zeros(T, 1, 1), zeros(T, 1)
-        NLLSModel.gramgrad!(H, g, J, r, dc, c2)
+        g, H = lazyaccum(J, r, dc, c2)
         @test !isfinite(g[1]) && !isfinite(H[1, 1])
     end
 end
@@ -471,8 +451,96 @@ end
     for (name, J, r) in cases
         T = eltype(J); n = size(J, 2)
         H, g = zeros(T, n, n), zeros(T, n)
-        f(H, g, J, r) = (NLLSModel.gramgrad!(H, g, J, r, 0.3, -0.05); NLLSModel.jtr!(g, J, r))
+        f(H, g, J, r) = (lazyaccum!(g, H, J, r, 0.3, -0.05); NLLSModel.jtr!(g, J, r))
         f(H, g, J, r); f(H, g, J, r)
         @test (@allocated f(H, g, J, r)) == 0
+    end
+end
+
+# ---- item 36: a run-time-sized Jacobian's product returned lazily, accumulated without a scratch matrix ----
+@testset "item 36: the lazy product of a run-time-sized Jacobian, per cost" begin
+    rng = MersenneTwister(3601)
+    kernels = (NoRobust(), HuberKernel(0.5), Huber2oKernel(0.5), GemanMcclure2oKernel(0.6))
+    @testset "$FORM, M = $M, $(typeof(kernel))" for (FORM, M) in ((:matrix, 1), (:adjoint, 1), (:matrix, 7), (:svector, 7), (:matrix, 40)), kernel in kernels
+        res = LazyRes{FORM}(rng, M, (11,), (1,), kernel)
+        x = randn(rng, 11)
+        c, g, H = NLLSModel.computerescostgradhess(static(2), res, kernel, (x,))
+        @test g isa NLLSModel.LazyJtr && H isa NLLSModel.GramLazy{Float64, <:Any, <:NLLSModel.LazyJtr, Float64}
+        c_ref, g_ref, H_ref = reference_costgradhess(static(2), res, kernel, (x,))
+        @test isapprox(c, c_ref; rtol=1e-12)
+        @test isapprox(collect(g), g_ref; rtol=1e-12)
+        @test isapprox(Matrix(H), H_ref; rtol=1e-12)
+        @test Matrix(H) == Matrix(H)' # exactly symmetric, read in either order
+        # Inferred, and nothing allocated per cost
+        @test (@inferred NLLSModel.computerescostgradhess(static(2), res, kernel, (x,))) isa Tuple
+        @test allocs_warm(NLLSModel.computerescostgradhess, static(2), res, kernel, (x,)) == 0
+        # Accumulated into a dynamic single-variable system: the lower triangle, then mirrored, equals the formed product
+        b, A = zeros(11), zeros(11, 11)
+        NLLSModel.addsys!(b, A, g, H)
+        @test isapprox(b, g_ref; rtol=1e-12)
+        @test isapprox(LowerTriangular(A), LowerTriangular(H_ref); rtol=1e-12)
+        @test allocs_warm(NLLSModel.addsys!, b, A, g, H) == 0
+    end
+    @testset "c2 zero and not zero take their own loops, the same values" begin
+        res = LazyRes{:matrix}(rng, 5, (6,), (1,), HuberKernel(0.5))
+        x = randn(rng, 6)
+        _, g, H = NLLSModel.computerescostgradhess(static(2), res, res.kernel, (x,))
+        for c2 in (0.0, 0.37)
+            G = NLLSModel.dynamicgram(H.J, H.gu.r, 0.8, c2)
+            b, A = zeros(6), zeros(6, 6)
+            NLLSModel.addsys!(b, A, NLLSModel.LazyJtr(H.J, H.gu.r, 0.8), G)
+            gu = H.J' * H.gu.r
+            ref = 0.8 * (H.J' * H.J) + c2 * gu * gu'
+            @test isapprox(LowerTriangular(A), LowerTriangular(ref); rtol=1e-12)
+            @test isapprox(Matrix(G), ref; rtol=1e-12)
+            @test isapprox(b, 0.8 * gu; rtol=1e-12)
+        end
+    end
+    @testset "adaptive kernel optimized, M = $M" for M in (1, 9)
+        kernel = ContaminatedGaussian(0.5, 5.0, 0.4, static(M))
+        ares = GramAdaptiveHand{M}(randn(rng, M), zeros(M), zeros(M, 24))
+        x = randn(rng, 24)
+        c, g, H = NLLSModel.computerescostgradhess(static(3), ares, kernel, (x,))
+        @test H isa NLLSModel.AdaptiveLazy && g isa NLLSModel.AdaptiveGrad
+        c_ref, g_ref, H_ref = reference_costgradhess(static(3), ares, kernel, (x,))
+        @test isapprox(c, c_ref; rtol=1e-12)
+        @test isapprox(collect(g), g_ref; rtol=1e-12)
+        @test isapprox(Matrix(H), H_ref; rtol=1e-12)
+        @test allocs_warm(NLLSModel.computerescostgradhess, static(3), ares, kernel, (x,)) == 0
+    end
+end
+
+@testset "item 36: the lazy product in every system, against the formed product" begin
+    rng = MersenneTwister(3602)
+    @testset "one variable, $FORM, M = $M, $(typeof(kernel)), $precision" for (FORM, M) in ((:matrix, 1), (:adjoint, 1), (:matrix, 6), (:svector, 6)),
+            kernel in (NoRobust(), Huber2oKernel(0.5)), precision in (Float64, Float32)
+        lazy, formed = lazymodels(rng, FORM, M, (20,), [(1,)], 30, kernel)
+        cl, gl, Hl = fdfdense(lazy; numthreads=1, precision)
+        cf, gf, Hf = fdfdense(formed; numthreads=1, precision)
+        @test eltype(Hl) === precision
+        @test isapprox(cl, cf; rtol=1e-12)
+        @test isapprox(gl, gf; rtol=1e-12)
+        @test isapprox(Hl, Hf; rtol=precision === Float64 ? 1e-12 : 1e-6)
+        @test Hl == Hl'
+    end
+    @testset "two variables, $storage, $FORM, M = $M, $(typeof(kernel))" for storage in (:dense, :sparse),
+            (FORM, M) in ((:matrix, 1), (:adjoint, 1), (:matrix, 4), (:svector, 4)), kernel in (NoRobust(), Huber2oKernel(0.5))
+        lazy, formed = lazymodels(rng, FORM, M, (5, 7, 3), [(1, 2), (2, 3), (3, 1)], 24, kernel)
+        for unfixed in (nothing, [true, false, true])
+            kw = (numthreads=1, storage=storage, reduction=:none, unfixed=unfixed)
+            cl, gl, Hl = fdfdense(lazy; kw...)
+            cf, gf, Hf = fdfdense(formed; kw...)
+            @test isapprox(cl, cf; rtol=1e-12)
+            @test isapprox(gl, gf; rtol=1e-12)
+            @test isapprox(Hl, Hf; rtol=1e-12)
+        end
+    end
+    @testset "no allocation per evaluation, $storage" for storage in (:auto, :dense, :sparse)
+        widths, deps = storage === :auto ? ((30,), [(1,)]) : ((5, 7), [(1, 2)])
+        for (FORM, M) in ((:matrix, 1), (:adjoint, 1), (:matrix, 6))
+            lazy, _ = lazymodels(rng, FORM, M, widths, deps, 20, Huber2oKernel(0.5))
+            fdf!, g, H, x0 = fdfargs(lazy; numthreads=1, storage=storage, reduction=:none)
+            @test warmallocs_fdf(fdf!, g, H, x0) == 0
+        end
     end
 end

@@ -45,7 +45,8 @@ fixture("allocations", "staticfold")
         @test any(k -> any(t -> t <: NLLSModel.GramLazy{<:Any, <:StaticMatrix, <:Any, Nothing}, k), values(kinds))
         @test any(k -> any(t -> t <: NLLSModel.GramLazy{<:Any, <:StaticMatrix, <:Any, Float64}, k), values(kinds))
         @test any(k -> any(t -> t <: SMatrix, k), values(kinds))
-        @test any(k -> any(t -> t <: Matrix, k), values(kinds))
+        # item 36: was `t <: Matrix` (the dynamic kernels' scratch buffer); a run-time-sized Jacobian's product is now lazy
+        @test any(k -> any(t -> t <: NLLSModel.GramLazy{<:Any, <:Matrix, <:NLLSModel.LazyJtr}, k), values(kinds))
     end
 
     @testset "summation order" begin

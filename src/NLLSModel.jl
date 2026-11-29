@@ -74,7 +74,7 @@ const MAX_BLOCK_SZ = 32 # Maximum DoF of a variable and also maximum length of a
     MAX_STATIC_VAR
 
 Maximum total size of the unfixed variables of a cost for static-sized autodiff (duals of static width), and so for the
-full static path (that autodiff and the static multiply of `gramgrad`). Above it, or with a run-time size, the cost is
+full static path (that autodiff and the static lazy product). Above it, or with a run-time size, the cost is
 differentiated by ForwardDiff with a configuration cached per task. Inherited from NLLSsolver; not measured.
 """
 const MAX_STATIC_VAR = 64
@@ -92,9 +92,10 @@ const MAX_STATIC_JAC = 128
 """
     MAX_STATIC_ROWS
 
-Maximum static residual length (`nres` returning a `StaticInt`) for the static-column kernel of `gramgrad!`, which is
-used for costs that are not on the full static path. Longer (or run-time) residuals use the `@turbo` kernel. Tested
-independently of the number of columns. A starting value, not measured.
+Maximum static residual length (`nres` returning a `StaticInt`) at which a `Vector` residual is converted to an
+`SVector` for a cost that is not on the full static path, so that the loops over its rows unroll (and `jtr!` uses its
+static-column kernel). Longer (or run-time) residuals are left as they are. Tested independently of the number of
+columns. A starting value, not measured.
 """
 const MAX_STATIC_ROWS = 16
 
