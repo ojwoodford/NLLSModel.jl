@@ -35,6 +35,13 @@ fixture("allocations", "staticfold")
         @test fdf!(gf, Hf, x0) == c
         @test gf == g && Hf == H
         @test all(==(7), internal)
+        # The value form (improvements.md item 19, stage 3): the same fold, its values returned and nothing written
+        vf = NLLSModel.SingleVarValueFold(fdf!)
+        cv, gv, Hv = vf(x0)
+        @test cv === c && gv isa SVector{N, Float64} && gv == g
+        @test Hv isa SHermitianCompact{N, T} && Hv == H
+        @test (@inferred vf(x0)) === (cv, gv, Hv)
+        noalloc && @test allocs_warm(vf, x0) == 0
     end
 
     @testset "kinds of per-cost Hessian" begin

@@ -26,11 +26,15 @@ struct ModelSetup{O, F, X, S}
     sync::S
 end
 
-# The Hessian formulation: `optimvars`, wrapped in a `HessianObjective`
+# The Hessian formulation: `optimvars`, wrapped in a `HessianObjective`. For a static single-variable system the
+# linearization is handed over as values (`ValueLinearization` over the fold), so that the fold's values reach the
+# optimizer without the write into `g` and `H`; every other system is filled in place by `fdf!`.
 function hessiansetup(model::Model, keywords::NamedTuple)
     f, fdf!, x0, H = optimvars(model; keywords...)
-    return ModelSetup(HessianObjective(f, fdf!; H), f, x0, fdf!)
+    return ModelSetup(HessianObjective(f, hessianlinearization(fdf!); H), f, x0, fdf!)
 end
+hessianlinearization(fdf!) = fdf!
+hessianlinearization(fdf!::NLLSModel.SingleVarCostGradHess{<:NLLSModel.UniVariateLSstatic}) = ValueLinearization(NLLSModel.SingleVarValueFold(fdf!))
 
 # The Jacobian formulation: the residual vector and the Jacobian, solved by the optimizer from the Jacobian prototype that
 # `optimvars_nls` returns (its type decides the linear system; the optimizer validates it against `linsolver`). A dense
@@ -267,14 +271,14 @@ function optimizerun!(sub::Model, model::Model, options, run, costsof, precision
     first_ = first(run)
     subproblem!(sub, model, NLLSModel.costsof(costsof, first_))
     f, fdf!, x0, H = optimvars(sub; unfixed=first_, numthreads=StaticInt(1), max_dense_bytes, precision)
-    workspace = OptimizationWorkspace(x0, HessianObjective(f, fdf!; H), options)
+    workspace = OptimizationWorkspace(x0, HessianObjective(f, hessianlinearization(fdf!); H), options)
     return optimizerun!(sub, model, options, run, costsof, f, fdf!, x0, H, workspace, result)
 end
 function optimizerun!(sub::Model, model::Model, options, run, costsof, f, fdf!, x0::X, H, workspace, result) where X
     for i in run
         subproblem!(sub, model, NLLSModel.costsof(costsof, i))
         fi, fdfi! = NLLSModel.retarget(f, sub, i), NLLSModel.retarget(fdf!, i)
-        obj = HessianObjective(fi, fdfi!; H)
+        obj = HessianObjective(fi, hessianlinearization(fdfi!); H)
         xi = @inbounds(sub.variables[i])::X
         if ismutablevar(xi)
             r = SecondOrderOptimization.optimize!(xi, obj, options; workspace)
