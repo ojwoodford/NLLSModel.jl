@@ -294,7 +294,6 @@ function precompile_flat(model)
 end
 function precompile_workload()
     for (builder, keywords, jacobian) in precompile_cases()
-        builder() # on its own as well, as the extension's workload calls it (a dynamic call: compiled standalone)
         precompile_case(builder, keywords, jacobian)
     end
     precompile_flat(precompile_chain(4))
