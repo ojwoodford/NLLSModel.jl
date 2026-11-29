@@ -202,13 +202,14 @@ fixture("recommender")
         end
         # Both outcomes forced on one model: the test run undamped, and as if the undamped solve had failed
         pc = rankpieces(monomialmodel(400, 13))
-        DampedLinearSolve.solve!(pc.ls, pc.linsolver) == DampedLinearSolve.Success || DampedLinearSolve.dampen!(pc.ls, 1e-14, pc.d)
-        rho, w = NLLSModel.scaled_inverse_iteration(pc.ls, pc.linsolver, sqrt.(pc.d))
+        ls, status = DampedLinearSolve.solve!!(pc.ls, pc.linsolver)
+        status == DampedLinearSolve.Success || (ls = DampedLinearSolve.dampen!!(ls, 1e-14, pc.d))
+        ls, rho, w = NLLSModel.scaled_inverse_iteration(ls, pc.linsolver, sqrt.(pc.d))
         kw = (unfixed=nothing, numthreads=static(1), max_dense_bytes=NLLSModel.MAX_DENSE_BYTES)
         order = NLLSModel.varorder(pc.fdf!, monomialmodel(400, 13))
         model = monomialmodel(400, 13)
-        undamped = NLLSModel.jacobian_rank_test(model, pc.ls, pc.linsolver, pc.d, rho, w, order; kw...)
-        failed = NLLSModel.jacobian_rank_test(model, pc.ls, pc.linsolver, pc.d, Inf, nothing, order; kw...)
+        undamped = NLLSModel.jacobian_rank_test(model, ls, pc.linsolver, pc.d, rho, w, order; kw...)
+        failed = NLLSModel.jacobian_rank_test(model, ls, pc.linsolver, pc.d, Inf, nothing, order; kw...)
         @test undamped[1:2] == (:ran, 0.0) && failed[1:2] == (:ran, first(NLLSModel.REC_RANK_DAMPINGS))
         F(status, condition, t, λ) = NLLSModel.rule_formulation(recfeatures(; status, condition, rank_t=t, rank_damping=λ))
         @test F(DampedLinearSolve.Success, 1e15, undamped[3], 0.0) == F(DampedLinearSolve.NotPositiveDefinite, Inf, failed[3], 1e-14) == (:jacobian, :F_illconditioned)
@@ -316,7 +317,7 @@ fixture("recommender")
         @test rec.formulation === :jacobian && rec.linsolver === :qr
         # The estimate of a system that does not factorize
         ls = DampedLinearSolve.makehessiansystem(zeros(2, 2), :cholesky)
-        @test NLLSModel.scaled_inverse_iteration(ls, :cholesky, ones(2))[1] == Inf
+        @test NLLSModel.scaled_inverse_iteration(ls, :cholesky, ones(2))[2] == Inf   # (the system, then the estimate)
         # The start of inverse iteration is a fixed unit vector
         @test norm(NLLSModel.inverse_iteration_start(5)) ≈ 1
         @test NLLSModel.inverse_iteration_start(5) == NLLSModel.inverse_iteration_start(5)

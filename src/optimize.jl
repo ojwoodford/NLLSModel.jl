@@ -65,6 +65,18 @@ end
     return staticfold!(g, H, f.linsystem, f.problem.variables, f.problem.costs)
 end
 
+# The static system's linearization as values, `(cost, g, H) = f(x)`, from the functor `optimvars` returns: the
+# SecondOrderOptimization extension wraps it in a ValueLinearization, so that the fold's values reach the optimizer
+# without being written into `g` and `H` (improvements.md item 19, stage 3)
+struct SingleVarValueFold{G <: SingleVarCostGradHess}
+    fdf!::G
+end
+@inline function (v::SingleVarValueFold)(x)
+    f = v.fdf!
+    @inbounds f.problem.variables[f.unfixed] = x
+    return staticfold(f.linsystem, f.problem.variables, f.problem.costs)
+end
+
 # Multi-variable objective and gradient/Hessian functors
 @inline sync_unfixed_vars!(::Model, ::Nothing, vars) = vars
 @inline function sync_unfixed_vars!(problem::Model, unfixed_inds::Vector{Int}, vars)

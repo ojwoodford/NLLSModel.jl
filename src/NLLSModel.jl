@@ -32,7 +32,8 @@ import OptimizationVariableInterface:
 
 import FastNorm: sqnorm
 import SIRBSDispatch: sirbsdispatch
-using DampedLinearSolve: DampedLinearSolve, makehessiansystem, dampen!, solve!, getdiag!, isfinitesystem, SolveStatus, Success
+using DampedLinearSolve: DampedLinearSolve, makehessiansystem, dampen!!, solve!!, getdiag!!, isfinitesystem, SolveStatus, Success,
+    fillsbyvalue, setsystem
 
 # Export NLLSModel public interface
 # Problem construction & evaluation

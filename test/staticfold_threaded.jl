@@ -27,6 +27,10 @@ fixture("allocations", "staticfold")
         @test fdf!(gf, Hf, x0) == c
         @test gf == g && Hf == H
         @test NLLSModel.getA(ls) == H
+        # The value form on a shared system: the same fold and sum, read back as values
+        cv, gv, Hv = NLLSModel.SingleVarValueFold(fdf!)(x0)
+        @test cv === c && gv == g && Hv == H && gv isa SVector{length(g), Float64} && eltype(Hv) === T
+        noalloc && @test threaded_allocs_ok(allocs_warm(NLLSModel.SingleVarValueFold(fdf!), x0), nt > 1)
     end
 
     @testset "a shared system with one copy" begin

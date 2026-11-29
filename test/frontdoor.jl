@@ -121,6 +121,21 @@ fixture("frontdoor", "optimization", "recommender")
         @test m1.variables == m2.variables
     end
 
+    # improvements.md item 19, stage 3: the front door hands a static single variable's linearization over as values
+    # (a ValueLinearization over the fold), and every other system's in place; the test above checks it cost for cost
+    @testset "the linearization handed to the optimizer: $name" for (name, make, byvalue) in (
+            ("single static", () -> singleproblem(SVector{3, Float64}, 3, 6)[1], true),
+            ("single dynamic", () -> singleproblem(Vector{Float64}, 20, 6)[1], false),
+            ("dense", () -> chainproblem(5, 2, 6)[1], false))
+        ext = Base.get_extension(NLLSModel, :SecondOrderOptimizationExt)
+        for nt in (1, 4)
+            _, fdf!, _, _ = optimvars(make(); numthreads=static(nt), min_work=0)
+            lin = ext.hessianlinearization(fdf!)
+            @test (lin isa ValueLinearization) == byvalue
+            byvalue ? (@test lin.fdf isa NLLSModel.SingleVarValueFold && lin.fdf.fdf! === fdf!) : (@test lin === fdf!)
+        end
+    end
+
     @testset "workspace and callback are passed on" begin
         model, targets = chainproblem(5, 2, 7)
         calls = Ref(0)
