@@ -14,6 +14,7 @@ using OptimizationVariableInterface
 using SIRBSDispatch
 using Polyester: @batch
 using LoopVectorization: @turbo
+using PrecompileTools: @setup_workload, @compile_workload
 import ForwardDiff, DiffResults
 using Static, StaticArrays, SparseArrays, LinearAlgebra
 
@@ -122,5 +123,6 @@ include("modelworkspace.jl")
 include("jacobian_system.jl")
 include("recommender.jl")
 include("docstrings.jl")
+include("precompile.jl")
 
 end # module NLLSModel
