@@ -15,7 +15,7 @@ end
 NLLSModel.ndeps(::BsjPair) = static(2)
 NLLSModel.nres(::BsjPair) = static(2)
 NLLSModel.varindices(c::BsjPair) = SVector(c.i, c.j)
-NLLSModel.getvars(c::BsjPair, vars::AbstractVector) = (vars[c.i]::SVector{3, Float64}, vars[c.j]::SVector{2, Float64})
+NLLSModel.vartypes(::Type{BsjPair}) = Tuple{SVector{3, Float64}, SVector{2, Float64}}
 NLLSModel.computeresidual(c::BsjPair, a, b) = SVector(a[1] * b[2] + a[2]^2 - c.t, a[3] * b[1] - b[2]^2 + 0.5 * a[1])
 Base.eltype(::BsjPair) = Float64
 
@@ -28,7 +28,7 @@ end
 NLLSModel.ndeps(::BsjPairRev) = static(2)
 NLLSModel.nres(::BsjPairRev) = static(2)
 NLLSModel.varindices(c::BsjPairRev) = SVector(c.j, c.i)
-NLLSModel.getvars(c::BsjPairRev, vars::AbstractVector) = (vars[c.j]::SVector{2, Float64}, vars[c.i]::SVector{3, Float64})
+NLLSModel.vartypes(::Type{BsjPairRev}) = Tuple{SVector{2, Float64}, SVector{3, Float64}}
 NLLSModel.computeresidual(c::BsjPairRev, b, a) = SVector(a[1] * b[2] + a[2]^2 - c.t, a[3] * b[1] - b[2]^2 + 0.5 * a[1])
 Base.eltype(::BsjPairRev) = Float64
 
@@ -39,7 +39,7 @@ end
 NLLSModel.ndeps(::BsjSum) = static(1)
 NLLSModel.nres(::BsjSum) = static(1)
 NLLSModel.varindices(c::BsjSum) = c.i
-NLLSModel.getvars(c::BsjSum, vars::AbstractVector) = (vars[c.i]::Vector{Float64},)
+NLLSModel.vartypes(::Type{BsjSum}) = Tuple{Vector{Float64}}
 NLLSModel.computeresidual(::BsjSum, x) = SVector(sum(x) - 1.0)
 Base.eltype(::BsjSum) = Float64
 

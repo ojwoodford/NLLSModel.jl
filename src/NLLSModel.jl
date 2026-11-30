@@ -50,7 +50,7 @@ export recommendoptimizer, OptimizationRecommendation
 
 # Cost and residual types & definition interface
 export AbstractCost, AbstractResidual, AbstractAdaptiveResidual
-export ndeps, nres, varindices, getvars
+export ndeps, nres, varindices, vartypes, adaptivekernel
 export computeresidual, computeresjac, computecost, computecostgradhess
 
 # Built-in error residuals
@@ -104,6 +104,7 @@ const MAX_STATIC_ROWS = 16
 # Includes
 include("utils.jl")
 include("CostStruct.jl")
+include("costvars.jl")
 include("problem.jl")
 include("unroll.jl")
 include("linearsystem.jl")

@@ -71,10 +71,28 @@ end
 struct SingleVarValueFold{G <: SingleVarCostGradHess}
     fdf!::G
 end
+# On one thread the point is not stored in the model: it is held beside the variable vector, and each cost takes it
+# from there (improvements.md item 34). On several threads it is stored, as on the in-place path.
+@inline function (v::SingleVarValueFold{<:SingleVarCostGradHess{<:LinearSystem}})(x)
+    f = v.fdf!
+    return staticfold(f.linsystem, HeldVars(f.problem.variables, x, Int(f.unfixed)), f.problem.costs)
+end
 @inline function (v::SingleVarValueFold)(x)
     f = v.fdf!
     @inbounds f.problem.variables[f.unfixed] = x
     return staticfold(f.linsystem, f.problem.variables, f.problem.costs)
+end
+# The cost that goes with it: the same sum as `SingleVarCostFunc`, the point held out on one thread
+struct SingleVarValueCost{F <: SingleVarCostFunc}
+    f::F
+end
+@inline function (c::SingleVarValueCost)(x)
+    f = c.f
+    if f.nthreads <= 1
+        return sum(bindleadingargs(computecost, HeldVars(f.problem.variables, x, Int(f.unfixed))), f.problem.costs; init=0.0)
+    end
+    @inbounds f.problem.variables[f.unfixed] = x
+    return cost_multithreaded(f.problem.variables, f.problem.costs, f.nthreads)
 end
 
 # Multi-variable objective and gradient/Hessian functors

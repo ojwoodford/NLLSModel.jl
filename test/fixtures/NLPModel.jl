@@ -10,7 +10,7 @@ struct Rosenbrock1 <: AbstractResidual end
 NLLSModel.ndeps(::Rosenbrock1) = static(1)
 NLLSModel.nres(::Rosenbrock1) = static(1)
 NLLSModel.varindices(::Rosenbrock1) = SVector(1)
-NLLSModel.getvars(::Rosenbrock1, vars::Vector) = (vars[1]::SVector{2, Float64},)
+NLLSModel.vartypes(::Type{<:Rosenbrock1}) = Tuple{SVector{2, Float64}}
 NLLSModel.computeresidual(::Rosenbrock1, x) = SVector(1.0 - x[1])
 Base.eltype(::Rosenbrock1) = Float64
 
@@ -18,7 +18,7 @@ struct Rosenbrock2 <: AbstractResidual end
 NLLSModel.ndeps(::Rosenbrock2) = static(1)
 NLLSModel.nres(::Rosenbrock2) = static(1)
 NLLSModel.varindices(::Rosenbrock2) = SVector(1)
-NLLSModel.getvars(::Rosenbrock2, vars::Vector) = (vars[1]::SVector{2, Float64},)
+NLLSModel.vartypes(::Type{<:Rosenbrock2}) = Tuple{SVector{2, Float64}}
 NLLSModel.computeresidual(::Rosenbrock2, x) = SVector(10.0 * (x[2] - x[1]^2))
 Base.eltype(::Rosenbrock2) = Float64
 
@@ -31,7 +31,7 @@ PairDiff(i, j) = PairDiff(i, j, 1.0)
 NLLSModel.ndeps(::PairDiff) = static(2)
 NLLSModel.nres(::PairDiff) = static(1)
 NLLSModel.varindices(r::PairDiff) = SVector(r.i, r.j)
-NLLSModel.getvars(r::PairDiff, vars::Vector) = (vars[r.i]::SVector{1, Float64}, vars[r.j]::SVector{1, Float64})
+NLLSModel.vartypes(::Type{<:PairDiff}) = Tuple{SVector{1, Float64}, SVector{1, Float64}}
 NLLSModel.computeresidual(r::PairDiff, xi, xj) = SVector(xi[1] - xj[1] - r.val)
 Base.eltype(::PairDiff) = Float64
 
@@ -42,7 +42,7 @@ AnchorVal() = AnchorVal(0.0)
 NLLSModel.ndeps(::AnchorVal) = static(1)
 NLLSModel.nres(::AnchorVal) = static(1)
 NLLSModel.varindices(::AnchorVal) = SVector(1)
-NLLSModel.getvars(::AnchorVal, vars::Vector) = (vars[1]::SVector{1, Float64},)
+NLLSModel.vartypes(::Type{<:AnchorVal}) = Tuple{SVector{1, Float64}}
 NLLSModel.computeresidual(r::AnchorVal, x1) = SVector(x1[1] - r.val)
 Base.eltype(::AnchorVal) = Float64
 
@@ -79,7 +79,7 @@ end
 NLLSModel.ndeps(::CountedPrior) = static(1)
 NLLSModel.nres(::CountedPrior) = static(1)
 NLLSModel.varindices(r::CountedPrior) = SVector(r.i)
-NLLSModel.getvars(r::CountedPrior, vars::Vector) = (vars[r.i],)
+NLLSModel.vartypes(::Type{<:CountedPrior}) = Tuple{Any}
 NLLSModel.computeresidual(::CountedPrior, x::OpaquePoint) = (NLP_EVALS[] += 1; SVector(sum(x.p) - 1.0))
 NLLSModel.computeresidual(::CountedPrior, x) = (NLP_EVALS[] += 1; SVector(sum(x) - 1.0))
 Base.eltype(::CountedPrior) = Float64

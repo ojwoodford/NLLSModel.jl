@@ -136,6 +136,33 @@ fixture("frontdoor", "optimization", "recommender")
         end
     end
 
+    # improvements.md item 34: with a value linearization the cost holds the point out of the model too, so a solve
+    # writes the model once, at the end; a caller's callback still finds the trial point in the model
+    @testset "the unfixed variable is held out of the model during a value-form solve" begin
+        ext = Base.get_extension(NLLSModel, :SecondOrderOptimizationExt)
+        model, target = singleproblem(SVector{3, Float64}, 3, 6)
+        f, fdf!, _, _ = optimvars(model; numthreads=static(1))
+        @test ext.hessiancost(f, fdf!) isa NLLSModel.SingleVarValueCost
+        @test ext.modelcallback(nullcallback, model, f) === nullcallback
+        fd, fdfd!, _, _ = optimvars(singleproblem(Vector{Float64}, 20, 6)[1]; numthreads=static(1))
+        @test ext.hessiancost(fd, fdfd!) === fd
+        start = model.variables[1]
+        seen = Bool[]
+        moved = Ref(false)
+        function trialinmodel(cost, x, unused...)
+            push!(seen, model.variables[1] === x)
+            moved[] |= x !== start
+            return cost, 0
+        end
+        optimize!(model, FDOptions; callback=trialinmodel, numthreads=static(1))
+        @test !isempty(seen) && all(seen) && moved[]
+        @test isapprox(model.variables[1], target; atol=1e-6)
+        # Without a callback: the same solution
+        model2, _ = singleproblem(SVector{3, Float64}, 3, 6)
+        optimize!(model2, FDOptions; numthreads=static(1))
+        @test model2.variables[1] === model.variables[1]
+    end
+
     @testset "workspace and callback are passed on" begin
         model, targets = chainproblem(5, 2, 7)
         calls = Ref(0)

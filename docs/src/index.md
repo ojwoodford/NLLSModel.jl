@@ -40,7 +40,7 @@ end
 NLLSModel.ndeps(::PointDistanceResidual) = static(1)
 NLLSModel.nres(::PointDistanceResidual) = static(2)
 NLLSModel.varindices(res::PointDistanceResidual) = SVector(res.varind)
-NLLSModel.getvars(res::PointDistanceResidual, vars::Vector) = (vars[res.varind]::SVector{2, Float64},)
+NLLSModel.vartypes(::Type{<:PointDistanceResidual}) = Tuple{SVector{2, Float64}}
 NLLSModel.computeresidual(res::PointDistanceResidual, x) = x - res.target
 Base.eltype(::PointDistanceResidual) = Float64
 

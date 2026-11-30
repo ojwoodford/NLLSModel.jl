@@ -31,7 +31,7 @@ end
 NLLSModel.ndeps(::OffsetResidual) = static(1)
 NLLSModel.nres(::OffsetResidual) = static(2)
 NLLSModel.varindices(r::OffsetResidual) = SVector(r.varind)
-NLLSModel.getvars(r::OffsetResidual, vars::Vector) = (vars[r.varind]::SVector{2, Float64},)
+NLLSModel.vartypes(::Type{<:OffsetResidual}) = Tuple{SVector{2, Float64}}
 NLLSModel.computeresidual(r::OffsetResidual, x) = x - r.target
 Base.eltype(::OffsetResidual) = Float64
 

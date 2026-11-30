@@ -529,7 +529,7 @@ end
 
 # `rv` is the cost's residual rows (`residual_rows`)
 function eval_single_res!(rv, vars, cost, k::Int, layout::NLSTallLayout, status::NLSRobustStatus)
-    vars_k = getvars(cost, vars)
+    vars_k = costvars(cost, vars)
 
     if cost isa AbstractAdaptiveResidual
         kernel = vars_k[1]
@@ -665,7 +665,7 @@ end
 
 # The same kernel for every kind of `J`: only where the rows are written differs (`residual_rows`, `write_block!`)
 function eval_single_resjac!(r, J, vars, cost, k::Int, layout::NLSTallLayout, status::NLSRobustStatus)
-    vars_k = getvars(cost, vars)
+    vars_k = costvars(cost, vars)
     m_k = layout.resblocksizes[k]
     rv = residual_rows(r, J, k, layout)
 

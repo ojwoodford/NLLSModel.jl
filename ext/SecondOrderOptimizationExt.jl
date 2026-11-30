@@ -36,8 +36,26 @@ hessiansetup(model::Model, keywords::NamedTuple) = withhessiansetup(identity, mo
 struct HessianSetupThen{K}
     k::K
 end
-(h::HessianSetupThen)(f, fdf!, x0, H) = h.k(ModelSetup(HessianObjective(f, hessianlinearization(fdf!); H), f, x0, fdf!))
+(h::HessianSetupThen)(f, fdf!, x0, H) = h.k(ModelSetup(HessianObjective(hessiancost(f, fdf!), hessianlinearization(fdf!); H), f, x0, fdf!))
 hessianlinearization(fdf!) = fdf!
+# The cost paired with a value linearization does not store the point in the model either (NLLSModel's src/optimize.jl)
+hessiancost(f, fdf!) = f
+hessiancost(f::NLLSModel.SingleVarCostFunc, fdf!::NLLSModel.SingleVarCostGradHess{<:NLLSModel.UniVariateLSstatic}) = NLLSModel.SingleVarValueCost(f)
+
+# A solve in value form leaves the model's variable at its start point until the solution is written back. A caller's
+# callback may read the model, so the trial point is written there before each call of it; with no callback nothing is.
+struct ModelPointCallback{CB, V}
+    callback::CB
+    variables::V
+    unfixed::Int
+end
+@inline function (c::ModelPointCallback)(cost, x, data, iteratedata)
+    @inbounds c.variables[c.unfixed] = x
+    return c.callback(cost, x, data, iteratedata)
+end
+modelcallback(callback, model::Model, f) = callback
+modelcallback(callback::typeof(nullcallback), model::Model, f::NLLSModel.SingleVarCostFunc) = callback
+modelcallback(callback, model::Model, f::NLLSModel.SingleVarCostFunc) = ModelPointCallback(callback, model.variables, Int(f.unfixed))
 hessianlinearization(fdf!::NLLSModel.SingleVarCostGradHess{<:NLLSModel.UniVariateLSstatic}) = ValueLinearization(NLLSModel.SingleVarValueFold(fdf!))
 
 # The Jacobian formulation: the residual vector and the Jacobian, solved by the optimizer from the Jacobian prototype that
@@ -84,7 +102,7 @@ function runsetup!(model::Model, s::ModelSetup, x0, options, callback::CB, works
         result = SecondOrderOptimization.optimize!(x0, s.obj, options; callback, workspace)
         syncvars!(model, s.sync, x0)
     else
-        x, result = SecondOrderOptimization.optimize(x0, s.obj, options; callback, workspace)
+        x, result = SecondOrderOptimization.optimize(x0, s.obj, options; callback = modelcallback(callback, model, s.f), workspace)
         syncvars!(model, s.sync, x)
     end
     return result::OptimizationResult
@@ -159,7 +177,7 @@ $JACOBIAN_FORMULATION_DOC
 `formulation` is a keyword here only: it is not a field of `OptimizationOptions` and is not inferred from `options.linsolver`. Any
 other value is an `ArgumentError`. `precision = Float32` builds the linear system (on either path, and its elimination) in
 single precision, everything else in double; see the keywords below, and the "Single Precision" section of the
-linear-solvers tutorial for when it pays. `callback` is passed to the optimizer. The default of `min_work` is the
+linear-solvers tutorial for when it pays. `callback` is passed to the optimizer. While a single variable of static size is being optimized on one thread, `model.variables` keeps its start value until the solution is written back at the end; a callback finds the trial point there, written before each call of it. The default of `min_work` is the
 formulation's ($MIN_WORK_PER_THREAD_HESSIAN for `:hessian`, $MIN_WORK_PER_THREAD_JACOBIAN for `:jacobian`).
 
 `workspace` is one of:
@@ -303,14 +321,14 @@ function optimizerun!(sub::Model, model::Model, options, run, costsof, precision
     first_ = first(run)
     subproblem!(sub, model, NLLSModel.costsof(costsof, first_))
     f, fdf!, x0, H = optimvars(sub; unfixed=first_, numthreads=StaticInt(1), max_dense_bytes, precision)
-    workspace = OptimizationWorkspace(x0, HessianObjective(f, hessianlinearization(fdf!); H), options)
+    workspace = OptimizationWorkspace(x0, HessianObjective(hessiancost(f, fdf!), hessianlinearization(fdf!); H), options)
     return optimizerun!(sub, model, options, run, costsof, f, fdf!, x0, H, workspace, result)
 end
 function optimizerun!(sub::Model, model::Model, options, run, costsof, f, fdf!, x0::X, H, workspace, result) where X
     for i in run
         subproblem!(sub, model, NLLSModel.costsof(costsof, i))
         fi, fdfi! = NLLSModel.retarget(f, sub, i), NLLSModel.retarget(fdf!, i)
-        obj = HessianObjective(fi, hessianlinearization(fdfi!); H)
+        obj = HessianObjective(hessiancost(fi, fdfi!), hessianlinearization(fdfi!); H)
         xi = @inbounds(sub.variables[i])::X
         if ismutablevar(xi)
             r = SecondOrderOptimization.optimize!(xi, obj, options; workspace)

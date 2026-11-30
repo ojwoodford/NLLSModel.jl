@@ -35,7 +35,7 @@ end
 NLLSModel.ndeps(::GramRes) = static(1)
 NLLSModel.nres(r::GramRes{M}) where M = M == 0 ? length(r.meas) : static(M)
 NLLSModel.varindices(::GramRes) = 1
-NLLSModel.getvars(::GramRes, vars::AbstractVector) = (vars[1]::Vector{Float64},)
+NLLSModel.vartypes(::Type{<:GramRes}) = Tuple{Vector{Float64}}
 NLLSModel.robustkernel(r::GramRes) = r.kernel
 Base.eltype(::GramRes) = Float64
 NLLSModel.computeresidual(r::GramRes{0}, x) = [x[k] * x[k+1] - r.meas[k] for k in eachindex(r.meas)]
@@ -49,7 +49,7 @@ end
 NLLSModel.ndeps(::GramScalar) = static(1)
 NLLSModel.nres(::GramScalar) = static(1)
 NLLSModel.varindices(::GramScalar) = 1
-NLLSModel.getvars(::GramScalar, vars::AbstractVector) = (vars[1]::Vector{Float64},)
+NLLSModel.vartypes(::Type{<:GramScalar}) = Tuple{Vector{Float64}}
 NLLSModel.robustkernel(r::GramScalar) = r.kernel
 Base.eltype(::GramScalar) = Float64
 NLLSModel.computeresidual(r::GramScalar, x) = sum(abs2, x) - r.meas
@@ -61,7 +61,7 @@ end
 NLLSModel.ndeps(::GramAdaptive) = static(2)
 NLLSModel.nres(::GramAdaptive{M}) where M = static(M)
 NLLSModel.varindices(::GramAdaptive) = SVector(1, 2)
-NLLSModel.getvars(::GramAdaptive{M}, vars::AbstractVector) where M = (vars[1]::ContaminatedGaussian{Float64, M}, vars[2]::Vector{Float64})
+NLLSModel.vartypes(::Type{<:GramAdaptive{M}}) where M = Tuple{ContaminatedGaussian{Float64, M}, Vector{Float64}}
 Base.eltype(::GramAdaptive) = Float64
 NLLSModel.computeresidual(r::GramAdaptive{M}, x) where M = SVector{M}(ntuple(k -> x[k] * x[k+1] - r.meas[k], Val(M)))
 
@@ -73,7 +73,7 @@ end
 NLLSModel.ndeps(::GramAdaptiveHand) = static(2)
 NLLSModel.nres(::GramAdaptiveHand{M}) where M = static(M)
 NLLSModel.varindices(::GramAdaptiveHand) = SVector(1, 2)
-NLLSModel.getvars(::GramAdaptiveHand{M}, vars::AbstractVector) where M = (vars[1]::ContaminatedGaussian{Float64, M}, vars[2]::Vector{Float64})
+NLLSModel.vartypes(::Type{<:GramAdaptiveHand{M}}) where M = Tuple{ContaminatedGaussian{Float64, M}, Vector{Float64}}
 Base.eltype(::GramAdaptiveHand) = Float64
 function NLLSModel.computeresjac(varflags, r::GramAdaptiveHand{M}, x) where M
     for k in 1:M
@@ -97,7 +97,7 @@ GramHand{M}(meas, n, kernel) where M = GramHand{M, typeof(kernel)}(meas, zeros(l
 NLLSModel.ndeps(::GramHand) = static(1)
 NLLSModel.nres(r::GramHand{M}) where M = M == 0 ? length(r.meas) : static(M)
 NLLSModel.varindices(::GramHand) = 1
-NLLSModel.getvars(::GramHand, vars::AbstractVector) = (vars[1]::Vector{Float64},)
+NLLSModel.vartypes(::Type{<:GramHand}) = Tuple{Vector{Float64}}
 NLLSModel.robustkernel(r::GramHand) = r.kernel
 Base.eltype(::GramHand) = Float64
 function NLLSModel.computeresjac(varflags, r::GramHand{M}, x) where M
@@ -118,7 +118,7 @@ end
 NLLSModel.ndeps(::CapRes) = static(1)
 NLLSModel.nres(::CapRes{M}) where M = static(M)
 NLLSModel.varindices(::CapRes) = 1
-NLLSModel.getvars(::CapRes{M, N}, vars::AbstractVector) where {M, N} = (vars[1]::SVector{N, Float64},)
+NLLSModel.vartypes(::Type{<:CapRes{M, N}}) where {M, N} = Tuple{SVector{N, Float64}}
 Base.eltype(::CapRes) = Float64
 NLLSModel.computeresidual(r::CapRes{M, N}, x) where {M, N} = SVector{M}(ntuple(k -> x[mod1(k, N)] * x[mod1(k + 1, N)] - r.meas[k], Val(M)))
 # A residual whose length is only known at run time
@@ -128,7 +128,7 @@ end
 NLLSModel.ndeps(::CapResDynamic) = static(1)
 NLLSModel.nres(r::CapResDynamic) = length(r.meas)
 NLLSModel.varindices(::CapResDynamic) = 1
-NLLSModel.getvars(::CapResDynamic, vars::AbstractVector) = (vars[1]::SVector{4, Float64},)
+NLLSModel.vartypes(::Type{<:CapResDynamic}) = Tuple{SVector{4, Float64}}
 Base.eltype(::CapResDynamic) = Float64
 NLLSModel.computeresidual(r::CapResDynamic, x) = SVector{4}(ntuple(k -> x[mod1(k, 4)] * x[mod1(k + 1, 4)] - r.meas[k], Val(4)))
 
@@ -152,7 +152,7 @@ StatHand{M, R}(meas, n, kernel; dynamicnres=false) where {M, R} = StatHand{M, R,
 NLLSModel.ndeps(::StatHand) = static(1)
 NLLSModel.nres(r::StatHand{M}) where M = r.dynamicnres ? M : static(M)
 NLLSModel.varindices(::StatHand) = 1
-NLLSModel.getvars(::StatHand, vars::AbstractVector) = (vars[1]::Vector{Float64},)
+NLLSModel.vartypes(::Type{<:StatHand}) = Tuple{Vector{Float64}}
 NLLSModel.robustkernel(r::StatHand) = r.kernel
 Base.eltype(::StatHand) = Float64
 function NLLSModel.computeresjac(varflags, r::StatHand{M, R}, x) where {M, R}
@@ -175,7 +175,7 @@ StatAdaptive{M, R}(meas, n::Integer) where {M, R} = StatAdaptive{M, R}(meas, zer
 NLLSModel.ndeps(::StatAdaptive) = static(2)
 NLLSModel.nres(::StatAdaptive{M}) where M = static(M)
 NLLSModel.varindices(::StatAdaptive) = SVector(1, 2)
-NLLSModel.getvars(::StatAdaptive{M}, vars::AbstractVector) where M = (vars[1]::ContaminatedGaussian{Float64, M}, vars[2]::Vector{Float64})
+NLLSModel.vartypes(::Type{<:StatAdaptive{M}}) where M = Tuple{ContaminatedGaussian{Float64, M}, Vector{Float64}}
 Base.eltype(::StatAdaptive) = Float64
 function NLLSModel.computeresjac(varflags, r::StatAdaptive{M, R}, x) where {M, R}
     for k in 1:M
@@ -195,7 +195,7 @@ end
 NLLSModel.ndeps(::StatFull) = static(1)
 NLLSModel.nres(::StatFull{M}) where M = static(M)
 NLLSModel.varindices(::StatFull) = 1
-NLLSModel.getvars(::StatFull{M, N}, vars::AbstractVector) where {M, N} = (vars[1]::SVector{N, Float64},)
+NLLSModel.vartypes(::Type{<:StatFull{M, N}}) where {M, N} = Tuple{SVector{N, Float64}}
 NLLSModel.robustkernel(r::StatFull) = r.kernel
 Base.eltype(::StatFull) = Float64
 function NLLSModel.computeresjac(varflags, r::StatFull{M, N, S}, x) where {M, N, S}
@@ -228,7 +228,7 @@ end
 NLLSModel.ndeps(::ProcRes) = static(1)
 NLLSModel.nres(::ProcRes) = static(7)
 NLLSModel.varindices(::ProcRes) = 1
-NLLSModel.getvars(::ProcRes, vars::AbstractVector) = (vars[1]::Vector{Float64},)
+NLLSModel.vartypes(::Type{<:ProcRes}) = Tuple{Vector{Float64}}
 Base.eltype(::ProcRes) = Float64
 procvalue(r::ProcRes, a, k) = sin(a[mod1(k, 4)]) * r.p[mod1(k + 1, 4)] + 0.1 * a[mod1(k + 1, 4)]^2 - r.q[k]
 NLLSModel.computeresidual(r::ProcRes, a) = SVector{7}(ntuple(k -> procvalue(r, a, k), Val(7)))
@@ -277,7 +277,7 @@ end
 NLLSModel.ndeps(::LazyRes{F, M, N}) where {F, M, N} = static(N)
 NLLSModel.nres(::LazyRes{F, M}) where {F, M} = F === :svector ? static(M) : M
 NLLSModel.varindices(r::LazyRes) = r.vi
-NLLSModel.getvars(r::LazyRes{F, M, N}, vars::AbstractVector) where {F, M, N} = ntuple(v -> vars[r.vi[v]]::Vector{Float64}, Val(N))
+NLLSModel.vartypes(::Type{<:LazyRes{F, M, N}}) where {F, M, N} = NTuple{N, Vector{Float64}}
 NLLSModel.robustkernel(r::LazyRes) = r.kernel
 Base.eltype(::LazyRes) = Float64
 function lazyrow(r::LazyRes, xs, k)
@@ -320,7 +320,7 @@ struct Formed{R} <: NLLSModel.AbstractCost
 end
 NLLSModel.ndeps(c::Formed) = NLLSModel.ndeps(c.res)
 NLLSModel.varindices(c::Formed) = NLLSModel.varindices(c.res)
-NLLSModel.getvars(c::Formed, vars::AbstractVector) = NLLSModel.getvars(c.res, vars)
+NLLSModel.vartypes(::Type{Formed{R}}) where R = NLLSModel.vartypes(R)
 Base.eltype(::Formed) = Float64
 NLLSModel.computecost(c::Formed, xs...) = NLLSModel.computecost(c.res, xs...)
 function NLLSModel.computecostgradhess(varflags, c::Formed, xs...)

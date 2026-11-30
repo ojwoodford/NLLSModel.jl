@@ -11,7 +11,7 @@ end
 NLLSModel.ndeps(::PinRes) = static(1)
 NLLSModel.nres(r::PinRes) = length(r.meas)
 NLLSModel.varindices(r::PinRes) = r.i
-NLLSModel.getvars(r::PinRes, vars::AbstractVector) = (vars[r.i]::Vector{Float64},)
+NLLSModel.vartypes(::Type{<:PinRes}) = Tuple{Vector{Float64}}
 NLLSModel.computeresidual(r::PinRes, x) = x .- r.meas
 Base.eltype(::PinRes) = Float64
 
@@ -23,7 +23,7 @@ end
 NLLSModel.ndeps(::LinkRes) = static(2)
 NLLSModel.nres(::LinkRes) = static(3)
 NLLSModel.varindices(r::LinkRes) = SVector(r.i, r.j)
-NLLSModel.getvars(r::LinkRes, vars::AbstractVector) = (vars[r.i]::Vector{Float64}, vars[r.j]::Vector{Float64})
+NLLSModel.vartypes(::Type{<:LinkRes}) = Tuple{Vector{Float64}, Vector{Float64}}
 NLLSModel.computeresidual(::LinkRes, a, b) = SVector(a[1] - b[1], a[2] - b[2], a[3] - b[3])
 Base.eltype(::LinkRes) = Float64
 
@@ -42,7 +42,7 @@ end
 NLLSModel.ndeps(::LandmarkRes) = static(2)
 NLLSModel.nres(::LandmarkRes) = static(3)
 NLLSModel.varindices(r::LandmarkRes) = SVector(r.i, r.j)
-NLLSModel.getvars(r::LandmarkRes, vars::AbstractVector) = (vars[r.i]::Vector{Float64}, vars[r.j]::SmallLandmark{Float64})
+NLLSModel.vartypes(::Type{<:LandmarkRes}) = Tuple{Vector{Float64}, SmallLandmark{Float64}}
 NLLSModel.computeresidual(::LandmarkRes, a, l) = SVector(a[1] - l.p[1], a[2] - l.p[2], a[3] - l.p[3])
 Base.eltype(::LandmarkRes) = Float64
 
@@ -78,7 +78,7 @@ end
 NLLSModel.ndeps(::BigSight) = static(2)
 NLLSModel.nres(r::BigSight) = length(r.z)
 NLLSModel.varindices(r::BigSight) = SVector(r.i, r.j)
-NLLSModel.getvars(r::BigSight, vars::AbstractVector) = (vars[r.i]::Vector{Float64}, vars[r.j]::BigLandmark{Float64})
+NLLSModel.vartypes(::Type{<:BigSight}) = Tuple{Vector{Float64}, BigLandmark{Float64}}
 NLLSModel.computeresidual(r::BigSight, p, l) = l.p .* (1 .+ 0.1 .* sin(p[3])) .- r.w * p .- r.z
 Base.eltype(::BigSight) = Float64
 

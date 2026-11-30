@@ -95,9 +95,14 @@ function addcost!(problem::Model, cost::Cost) where Cost <: AbstractCost
     isa(N, StaticInt) && N > 0 && N <= MAX_ARGS || inputerror("Problem with ndeps()", Cost, "cost")
     length(varindices(cost)) == N || inputerror("Problem with varindices()", Cost, "cost")
     allunique(varindices(cost)) || inputerror("A cost cannot depend on the same variable more than once", Cost, "cost")
-    vars = getvars(cost, problem.variables)
-    isa(vars, Tuple) && isconcretetype(typeof(vars)) && length(vars) == N ||
-        throw(ArgumentError("getvars(::$(typeof(cost)), vars) should return a concretely typed tuple of length $(dynamic(N)), but returned $(typeof(vars))."))
+    all(i -> checkindex(Bool, eachindex(problem.variables), i), varindices(cost)) ||
+        inputerror("varindices() names a variable the model does not have: $(varindices(cost)) of $(length(problem.variables))", Cost, "cost")
+    VT = vartypes(Cost)
+    VT isa Type{<:Tuple} && isa(VT, DataType) && fieldcount(VT) == N ||
+        throw(ArgumentError("vartypes(::Type{$Cost}) should be a Tuple type of length $(dynamic(N)), but is $VT."))
+    all(i -> problem.variables[varindices(cost)[i]] isa fieldtype(VT, i), 1:dynamic(N)) ||
+        throw(ArgumentError("vartypes(::Type{$Cost}) is $VT, but the cost's variables are of types $(Tuple{map(i -> typeof(problem.variables[i]), Tuple(varindices(cost)))...})."))
+    vars = costvars(cost, problem.variables)
     !(Cost <: AbstractAdaptiveResidual) || isa(vars[1], AbstractAdaptiveRobustifier) || inputerror("Adaptive residual without adaptive robustifier", Cost, "cost")
     if Cost <: AbstractResidual
         M = nres(cost)

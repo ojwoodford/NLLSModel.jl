@@ -186,7 +186,7 @@ GaussianPlusUniform
 
 The same kernel with the logarithm of its outlier volume replaced by `logvolume` (converted to the kernel's element
 type): a copy of the fields, of the same concrete type. A residual whose outliers have a volume of their own hands it
-over this way, from `getvars` (an adaptive kernel) or `robustkernel` (a fixed one).
+over this way, from [`adaptivekernel`](@ref) (an adaptive kernel) or `robustkernel` (a fixed one).
 
 # Example
 ```julia
@@ -229,7 +229,7 @@ function optimizerobustifier end
 Fit the adaptive kernel `model.variables[index]` (a [`ContaminatedGaussian`](@ref) or a [`GaussianPlusUniform`](@ref))
 to the residuals that use it, at the model's current variables, with [`optimizerobustifier`](@ref); write it back, and
 return the model's new [`cost`](@ref). The residuals are the [`AbstractAdaptiveResidual`](@ref)s whose first variable
-is `index`; for a `GaussianPlusUniform` each residual's outlier log volume is that of the kernel its [`getvars`](@ref)
+is `index`; for a `GaussianPlusUniform` each residual's outlier log volume is that of the kernel its [`adaptivekernel`](@ref)
 hands over (see [`withlogvolume`](@ref)). A residual holding a fixed kernel through [`robustkernel`](@ref) is not
 visited. With no residual using the kernel, it is unchanged.
 
@@ -400,16 +400,35 @@ NLLSModel.varindices(r::MyResidual) = r.varind
 function varindices end
 
 """
-    getvars(cost::AbstractCost, vars::Vector) -> Tuple
+    vartypes(::Type{<:MyCost}) -> Type{<:Tuple}
 
-Extracts the concretely-typed tuple of variables for `cost` from `vars`.
+The types of the variables `MyCost` depends on, in the order of [`varindices`](@ref), as a `Tuple` type. A method for
+each cost type is required. The model reads the cost's variables from `problem.variables`, asserts each to the type
+declared here, and passes them to [`computeresidual`](@ref), [`computeresjac`](@ref), [`computecost`](@ref) and
+[`computecostgradhess`](@ref). Concrete types make those calls type-stable; `Any` is accepted for a variable whose
+type is only known at run time. For an [`AbstractAdaptiveResidual`](@ref) the first type is the kernel's.
 
 # Example
 ```julia
-NLLSModel.getvars(r::MyResidual, vars::Vector) = (vars[r.varind[1]]::Float64, vars[r.varind[2]]::Float64)
+NLLSModel.vartypes(::Type{MyResidual}) = Tuple{Float64, SVector{2, Float64}}
 ```
 """
-function getvars end
+function vartypes end
+
+"""
+    adaptivekernel(residual::AbstractAdaptiveResidual, kernel) -> kernel
+
+The kernel `residual` is robustified with, given the model's kernel variable (the residual's first variable). The
+default returns `kernel`. A method for a residual type lets each residual adjust the shared kernel, for example to
+hand over an outlier volume of its own with [`withlogvolume`](@ref). It must return a kernel of the same type, and it
+is called on every evaluation, so it must not allocate.
+
+# Example
+```julia
+NLLSModel.adaptivekernel(r::MyAdaptiveResidual, kernel) = withlogvolume(kernel, r.logvolume)
+```
+"""
+function adaptivekernel end
 
 """
     generatemeasurement(vars...)

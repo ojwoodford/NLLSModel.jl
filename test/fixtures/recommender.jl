@@ -191,7 +191,7 @@ end
 NLLSModel.ndeps(::StaticLinRes) = static(1)
 NLLSModel.nres(r::StaticLinRes) = length(r.y)
 NLLSModel.varindices(::StaticLinRes) = 1
-NLLSModel.getvars(::StaticLinRes{N}, vars::AbstractVector) where N = (vars[1]::SVector{N, Float64},)
+NLLSModel.vartypes(::Type{<:StaticLinRes{N}}) where N = Tuple{SVector{N, Float64}}
 NLLSModel.computeresidual(r::StaticLinRes, x) = r.X * x - r.y
 Base.eltype(::StaticLinRes) = Float64
 function staticlinearmodel(X)
