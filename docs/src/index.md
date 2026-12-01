@@ -66,9 +66,11 @@ building or optimizing a model takes the same keywords (see [`optimvars`](@ref))
 the normal equations. Each step is a QR factorization of the Jacobian (dense, or SuiteSparse's sparse QR), or with
 elimination a QR of each eliminated variable's rows and a solve of the reduced problem, so `JᵀJ` is not formed (only the
 reduced system's normal equations, when `linsolver` asks for them) and the conditioning is that of `J`, not its square.
-Without elimination and with a dense Jacobian, `linsolver = :cholesky` or `:ldl` instead forms the normal equations from
-`J` once per linearization: cheaper than QR when there are many more residuals than variables, but with the squared conditioning. Use it when the model is ill conditioned (the normal equations stall above
-the minimum).
+Use the Jacobian formulation when the model is ill conditioned: once the square of the Jacobian's condition number nears
+`1/eps` (a condition number of about `1e8` in `Float64`), the normal equations have lost their weakest directions to
+rounding, and the Hessian path stalls above the minimum. Without elimination and with a dense Jacobian,
+`linsolver = :cholesky` or `:ldl` instead forms the normal equations from `J` once per linearization: cheaper than QR when
+there are many more residuals than variables, but with the squared conditioning, so only for a well-conditioned model.
 
 ```julia
 result = optimize!(problem, OptimizationOptions(iterator = :levenbergmarquardt); formulation = :jacobian)

@@ -7,7 +7,7 @@ using SparseArrays
 using StaticArrays
 using Static
 using OptimizationVariableInterface
-import OptimizationVariableInterface: nvars, syncvars!
+import OptimizationVariableInterface: nvars
 import NLLSModel: islinear, flat_optimvars_nls, sync_flat_vars!
 
 # Packing, copying and unpacking helpers are shared with the flat-variable code in NLLSModel (src/flatvars.jl)
@@ -265,7 +265,6 @@ end
 # Synchronize solution back to problem variables
 """
     syncvars!(nlp::NLLSModelNLP, x::AbstractVector) -> Model
-    syncvars!(prob::Model, nlp::NLLSModelNLP, x::AbstractVector) -> Model
 
 Copies the flat variable vector `x` back into the wrapped problem's `variables` array.
 """
@@ -282,9 +281,6 @@ function OptimizationVariableInterface.syncvars!(nlp::NLLSModelNLP, x::AbstractV
     end
     return nlp.problem
 end
-
-OptimizationVariableInterface.syncvars!(::Model, nlp::NLLSModelNLP, x::AbstractVector) =
-    syncvars!(nlp, x)
 
 """
     NLLSModelNLS <: AbstractNLSModel{Float64, Vector{Float64}}
@@ -477,8 +473,5 @@ function OptimizationVariableInterface.syncvars!(nls::NLLSModelNLS, x::AbstractV
     sync_flat_vars!(nls.problem, nls.layout, x)
     return nls.problem
 end
-
-OptimizationVariableInterface.syncvars!(::Model, nls::NLLSModelNLS, x::AbstractVector) =
-    syncvars!(nls, x)
 
 end # module NLPModelExt

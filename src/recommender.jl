@@ -5,13 +5,8 @@
 # that they can be tested without a model and without timing noise.
 
 # The thresholds of the rules. Every one is a starting value, not measured (rules.md 26); they are listed for measurement
-# in improvements.md item 25.
+# in improvements.md item 25. The iterator's rule has no threshold of its own.
 const REC_JACOBIAN_CONDITION = 1e12       # F: the Jacobian path at or above this condition estimate. Starting value, not measured.
-const REC_DOGLEG_CONDITION = 1e8      # I: dogleg only below this condition estimate. Starting value, not measured.
-const REC_DIAGSPREAD = 1e6            # I: dogleg only below, and D'D-scaled damping at or above, this spread of the
-                                      # Hessian's diagonal. Starting value, not measured.
-const REC_DOGLEG_SOLVE_RATIO = 1.0    # I: dogleg only when a solve costs at least this many linearizations. Starting
-                                      # value, not measured.
 const REC_INVERSE_ITERATIONS = 2      # Steps of inverse iteration in the condition estimate, and for the rank test's
                                       # direction. Starting value, not measured.
 const REC_RANK_TOLERANCE = 1e-12      # F: the column-scaled Jacobian is numerically rank-deficient when its norm along the
@@ -189,22 +184,18 @@ function rule_formulation(f::RecommenderFeatures)
     return (:jacobian, :F_illconditioned)
 end
 
-# The tests of dogleg's rule, each with whether it passed
-dogleg_tests(f::RecommenderFeatures) = (
-    success = f.status == Success,
-    condition = f.condition < REC_DOGLEG_CONDITION,
-    diagspread = f.diagspread < REC_DIAGSPREAD,
-    solvecost = f.t_solve >= REC_DOGLEG_SOLVE_RATIO * f.t_linearize,
-)
-
-# Rule I, the iterator: dogleg (which does not solve again after a rejected step, and has no scaling of its own and no
-# damping) when the solve is the expensive part and the system is well scaled and well conditioned; D'D-scaled
-# Levenberg-Marquardt when the diagonal is badly spread; otherwise Levenberg-Marquardt.
-function rule_iterator(f::RecommenderFeatures)
-    all(dogleg_tests(f)) && return (:dogleg, :I_dogleg)
-    f.diagspread >= REC_DIAGSPREAD && return (:levenbergmarquardt_dtd, :I_dtd)
-    return (:levenbergmarquardt, :I_lm)
-end
+# Rule I, the iterator, from rule F's outcome: dogleg, a trust-region method whose step starts from the Gauss-Newton
+# step, except when rule F finds the Jacobian numerically rank-deficient (a gauge freedom). There the undamped system is
+# singular, so the Gauss-Newton step dogleg starts from is arbitrary, and Levenberg-Marquardt's damping makes the system
+# solvable. Both control their steps; undamped Newton, which does not, is never recommended. Chosen 2026-11-28 from
+# SmoothOptimizerBenchmark's pinned-against-best sweep (13 problems, 151 cases, one thread; NLLSModel b7219b1,
+# SecondOrderOptimization 4721ac5), the other choices held at the recommendation, Float64. Against the best of all
+# configurations measured (geometric mean over problems; a failure counts 10): 1.236 with no failures, against 1.495
+# for the rule it replaces (undamped Newton below a condition estimate of 1e12) and 1.644 for Levenberg-Marquardt
+# everywhere. Dogleg alone failed at one case (bundle adjustment, 256 cameras) and was 1.56x slower than the best on
+# bundle adjustment, the one problem with F_rankdeficient in the sweep, so the Levenberg-Marquardt branch rests on that
+# problem alone. D'D-scaled Levenberg-Marquardt tied with Levenberg-Marquardt at nearly every case, so no rule chooses it.
+rule_iterator(rule_f::Symbol) = rule_f === :F_rankdeficient ? (:levenbergmarquardt, :I_rankdeficient) : (:dogleg, :I_dogleg)
 
 # A fixed unit vector to start inverse iteration from: deterministic, and with no special direction a structured
 # matrix is likely to share (alternating signs, decreasing magnitudes)
@@ -384,7 +375,7 @@ function recommendoptimizer(model::Model; unfixed=nothing, numthreads=StaticInt(
         linsolver, rule_l = :qr, :L_jacobian
         rule_rs = :RS_jacobian
     end
-    iterator, rule_i = rule_iterator(features)
+    iterator, rule_i = rule_iterator(rule_f)
     rules = (formulation = rule_f, reduction = rule_rs, storage = rule_rs, linsolver = rule_l, iterator = rule_i)
     return OptimizationRecommendation(formulation, reduction, storage, linsolver, iterator, unfixed, numthreads,
         Int(max_dense_bytes), features, rules, fallback)
@@ -523,20 +514,9 @@ function linsolver_reason(rec::OptimizationRecommendation)
 end
 
 function iterator_reason(rec::OptimizationRecommendation)
-    f = rec.features
-    rule = rec.rules.iterator
-    rule === :I_dogleg && return "The undamped solve succeeded, $(condition_text(f)), is below " *
-        "$(fmtnum(REC_DOGLEG_CONDITION)), the diagonal's spread (largest / smallest), $(fmtnum(f.diagspread)), is below " *
-        "$(fmtnum(REC_DIAGSPREAD)), and a solve costs at least a linearization: dogleg, which does not solve again after " *
-        "a rejected step."
-    rule === :I_dtd && return "The diagonal's spread (largest / smallest), $(fmtnum(f.diagspread)), is at least " *
-        "$(fmtnum(REC_DIAGSPREAD)): Levenberg-Marquardt with its damping scaled by the diagonal."
-    t = dogleg_tests(f)
-    failed = String[]
-    t.success || push!(failed, "the undamped solve returned $(f.status)")
-    t.condition || push!(failed, "$(condition_text(f)), is not below $(fmtnum(REC_DOGLEG_CONDITION))")
-    t.solvecost || push!(failed, "a solve ($(fmttime(f.t_solve))) costs less than a linearization ($(fmttime(f.t_linearize)))")
-    return "Levenberg-Marquardt: dogleg is not chosen because " * join(failed, ", and ") * "."
+    rec.rules.iterator === :I_rankdeficient && return "The Jacobian is numerically rank-deficient (above), so the " *
+        "undamped system is singular: Levenberg-Marquardt, whose damping makes it solvable."
+    return "Dogleg: a trust-region method that starts from the Gauss-Newton step and controls its length."
 end
 
 # The equivalent call to `optimize!(model, options; ...)`, as lines of code

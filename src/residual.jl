@@ -57,21 +57,6 @@ isstaticjac(::StaticMatrix) = true
 isstaticjac(::Adjoint{<:Any, <:StaticVector}) = true
 isstaticjac(_) = false
 
-# Per-task buffers for the gradient and Hessian of one cost, sized for the kernel parameters plus the variables, so
-# that nothing is allocated per cost. `g` and `H` returned from `computerescostgradhess` alias these: they are valid
-# until the same task evaluates its next cost (`gradhesshelper!` adds them to the linear system straight away).
-struct GramBuffers{T}
-    g::Vector{T}   # Kernel parameters, then variables
-    H::Matrix{T}
-    gu::Vector{T}  # Unweighted J'r (needed for the kernel-parameter cross terms of adaptive kernels)
-end
-
-function gram_buffers(::Type{T}, nk::Int, n::Int)::GramBuffers{T} where T
-    cache = get!(() -> Dict{DataType, Any}(), task_local_storage(), :nllsmodel_gramcache)::Dict{DataType, Any}
-    bycost = get!(() -> Dict{Tuple{Int, Int}, GramBuffers{T}}(), cache, T)::Dict{Tuple{Int, Int}, GramBuffers{T}}
-    return get!(() -> GramBuffers{T}(zeros(T, nk + n), zeros(T, nk + n, nk + n), zeros(T, n)), bycost, (nk, n))
-end
-
 # Residual as an SVector when it is a `Vector` of static length at most MAX_STATIC_ROWS, so the static-column kernel can be
 # used; anything else is returned unchanged. The entry point only reads `nres(residual)`; the dispatch on its value is a
 # separate function, so it can never fall back onto the entry point whatever `nres` returns.
@@ -125,38 +110,26 @@ function computerescostgradhess_static(varflags, kernel, res, jac, sqres)
     return adaptivecostgradhess_lazy(0.5 * Float64(cost), gk, Hkk, w, jac, res, dc, gram_c2(dc, d2c, sqres))
 end
 
-# Dynamic Jacobians: `gramgrad!` into per-task buffers (the kernel is evaluated before the products)
+# Dynamic Jacobians: the product returned lazily, as for a static Jacobian (`GramLazy`, and `AdaptiveLazy` round it when the
+# kernel is optimized), with J'r computed where it is read (`LazyJtr`): nothing is formed or stored per cost. `c2` is
+# always a `T` here (a union with `Nothing` would be boxed, since the lazy object holds arrays): the accumulation tests it
+# for zero once per cost. The result aliases the cost's `J` and `r`, valid until the same task evaluates its next cost.
 function computerescostgradhess_dynamic(varflags, kernel, res, jac, sqres)
-    n = size(jac, 2)
     T = eltype(jac)
     if varflags & 1 == 0
         # The kernel is not optimized. Differentiate w.r.t. the cost only
         cost, dc, d2c = robustifydcost(kernel, sqres)
-        b = gram_buffers(T, 0, n)
-        gramgrad!(b.H, b.g, jac, res, dc, gram_c2(dc, d2c, sqres))
-        return 0.5 * Float64(cost), b.g, b.H
+        return 0.5 * Float64(cost), LazyJtr(jac, res, convert(T, dc)), dynamicgram(jac, res, dc, gram_c2(dc, d2c, sqres))
     end
 
-    # Differentiate w.r.t. the cost and kernel parameters
+    # Differentiate w.r.t. the cost and kernel parameters, as the static form does
     cost, dc_, d2c_ = robustifydkernel(kernel, sqres)
     @inbounds dc = dc_[end]
     @inbounds d2c = d2c_[end,end]
-    nk = dynamic(nvars(kernel))
-    b = gram_buffers(T, nk, n)
-    vars_ = nk+1:nk+n
-    gramgrad!(view(b.H, vars_, vars_), view(b.g, vars_), jac, res, dc, gram_c2(dc, d2c, sqres))
-    jtr!(b.gu, jac, res) # The unweighted gradient, for the d^2/dkernel.dvariables block
-    @inbounds for k in 1:nk
-        b.g[k] = 0.5 * dc_[k]
-        ck = d2c_[k, nk+1]
-        for l in 1:nk
-            b.H[k, l] = 0.5 * d2c_[k, l]
-        end
-        for j in 1:n
-            v = ck * b.gu[j]
-            b.H[k, nk+j] = v
-            b.H[nk+j, k] = v
-        end
-    end
-    return 0.5 * Float64(cost), b.g, b.H
+    kernelvarind = SR(1, nvars(kernel))
+    @inbounds gk = 0.5 * SVector(view(dc_, kernelvarind))
+    @inbounds Hkk = 0.5 * SMatrix(view(d2c_, kernelvarind, kernelvarind))
+    @inbounds w = SVector(view(d2c_, kernelvarind, nvars(kernel)+1))
+    G = dynamicgram(jac, res, dc, gram_c2(dc, d2c, sqres))
+    return 0.5 * Float64(cost), adaptivegrad(gk, LazyJtr(jac, res, convert(T, dc))), adaptivelazy(Hkk, w, G)
 end

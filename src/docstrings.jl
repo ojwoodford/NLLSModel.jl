@@ -571,7 +571,6 @@ NLLSNLSModel
 
 """
     syncvars!(nlp, x::AbstractVector) -> Model
-    syncvars!(prob::Model, nlp, x::AbstractVector) -> Model
 
 Copies the flat solution vector `x` back into the problem's `variables` array,
 taking unfixed variable subsets and block variable structures into account.
@@ -619,17 +618,17 @@ evaluators. Then:
   one (what `linsolver = :auto` uses), but `:ldl` whenever a cost is not a residual, since the Hessian can then be
   indefinite; on the Jacobian path `:qr`, and `:cholesky` (of `JᵀJ`, formed from the Jacobian in one product) for the
   normal equations from the Jacobian.
-- **Iterator:** `:dogleg` when the undamped solve succeeded, the condition estimate is below $(REC_DOGLEG_CONDITION), the
-  diagonal's spread is below $(REC_DIAGSPREAD) and a solve takes at least as long as a linearization; otherwise
-  `:levenbergmarquardt_dtd` when the spread is at least $(REC_DIAGSPREAD); otherwise `:levenbergmarquardt`.
+- **Iterator:** `:levenbergmarquardt` when the formulation's rule finds the Jacobian numerically rank-deficient (a gauge
+  freedom: the undamped system is singular, and the damping makes it solvable); otherwise `:dogleg`. Undamped `:newton`,
+  which does not control its steps, is never recommended. The rule was chosen from a benchmark sweep
+  (SmoothOptimizerBenchmark's 13 problems, one thread).
 
-Every threshold is a starting value, not yet measured against benchmarks ($(REC_HESSIAN_SCATTER) and $(REC_NORMAL_MARGIN)
-too). The model's variables are not changed. A model whose cost, gradient or Hessian is not finite at its current values
+Every threshold is a starting value, not yet measured against benchmarks ($(REC_HESSIAN_SCATTER) and
+$(REC_NORMAL_MARGIN) too). The model's variables are not changed. A model whose cost, gradient or Hessian is not finite at its current values
 is an `ArgumentError`.
 
 The two work estimates count arithmetic only: not threads (the Hessian is filled cost by cost on Polyester's threads, the
-product `JᵀJ` by BLAS), and not a cost whose Jacobian block is mostly zeros. The iterator's test of a solve against a
-linearization still reads the Hessian path's times.
+product `JᵀJ` by BLAS), and not a cost whose Jacobian block is mostly zeros.
 
 The rank test detects a null space of `J`; it is not an estimate of `J`'s condition number. Its known limits: a null
 space together with a remainder whose smallest scaled singular value is below about 1e-7 reads as full rank, and goes to

@@ -38,7 +38,7 @@ end
 @inline addgrad(acc::SVector{N, Float64}, g) where N = SVector{N, Float64}(ntuple(i -> @inbounds(acc[i] + g[i]), Val(N)))
 
 # One row's lazy product: dc u[i] u[j] + c2 gu[i] gu[j], as addsys! computes it
-@inline function addhess(acc::SHermitianCompact{N, T, L}, H::GramLazy{<:Any, <:Adjoint}, ::Val{N}) where {L, T, N}
+@inline function addhess(acc::SHermitianCompact{N, T, L}, H::GramLazy{<:Any, <:Adjoint{<:Any, <:StaticVector}}, ::Val{N}) where {L, T, N}
     a = acc.lowertriangle
     u = parent(H.J)
     P = trianglepairs(Val(N))

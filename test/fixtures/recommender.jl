@@ -272,8 +272,6 @@ scaledsigmamin(J) = last(scaledsvdvals(J))
 # The features that do not depend on timing
 untimed(f::NLLSModel.RecommenderFeatures) = Tuple(getfield(f, k) for k in fieldnames(NLLSModel.RecommenderFeatures) if !startswith(string(k), "t_"))
 
-# Whether the iterator was decided by the timings: every other test of dogleg's rule passes
-timingdecided(f::NLLSModel.RecommenderFeatures) = (t = NLLSModel.dogleg_tests(f); t.success && t.condition && t.diagspread)
 
 # Linearizes a Hessian system as SecondOrderOptimization does, at the model's current values
 function linearizehessian!(ls, fdf!, x0)
@@ -313,7 +311,7 @@ function recby(; features=recfeatures(), formulation=:hessian, reduction=:none, 
         rule_rs=(rule_f === :F_normalequations ? :RS_jacobian_dense : formulation === :jacobian ? :RS_jacobian : :RS_hessian),
         rule_l=(rule_f === :F_normalequations ? :L_jacobian_normal : formulation === :jacobian ? :L_jacobian :
             NLLSModel.rule_linsolver(features.allresiduals, features.hessiansystem)[2]),
-        rule_i=NLLSModel.rule_iterator(features)[2])
+        rule_i=NLLSModel.rule_iterator(rule_f)[2])
     rules = (formulation = rule_f, reduction = rule_rs, storage = rule_rs, linsolver = rule_l, iterator = rule_i)
     return NLLSModel.OptimizationRecommendation(formulation, reduction, storage, linsolver, iterator, unfixed, numthreads,
         Int(max_dense_bytes), features, rules, fallback)

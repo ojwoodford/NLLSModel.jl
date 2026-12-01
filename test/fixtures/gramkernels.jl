@@ -214,7 +214,7 @@ struct NresOf{V}
 end
 NLLSModel.nres(r::NresOf) = r.v
 
-# The kernel `gramgrad!` reaches, from the predicates it dispatches on
+# The kernel `jtr!` reaches, from the predicates it dispatches on
 function kernelof(res, jac)
     n = size(jac, 2)
     return NLLSModel.gram_kernel(zeros(n, n), zeros(n), jac, res)
@@ -254,3 +254,119 @@ function procproblem(HAND, npoints, seed)
     end
     return model
 end
+
+# ---- item 36: run-time-sized Jacobians returned lazily ----
+import SparseArrays
+# One or several rows on Vector variables, each cost with its own buffers: r_k = ½ Σ_v ‖x_v − P_v[k, :]‖² − d_k, so the
+# Jacobian block of variable v is row k: x_v' − P_v[k, :]. FORM: :matrix (r a Vector, J a Matrix), :adjoint (one row: r a
+# number, J the adjoint of a Vector), :svector (r an SVector, J a Matrix). `nres` is an Int unless FORM is :svector.
+struct LazyRes{FORM, M, N, K} <: NLLSModel.AbstractResidual
+    P::NTuple{N, Matrix{Float64}}
+    d::Vector{Float64}
+    vi::SVector{N, Int}
+    kernel::K
+    r::Vector{Float64}
+    J::Matrix{Float64}
+    u::Vector{Float64}
+end
+function LazyRes{FORM}(rng, M, widths, vi, kernel) where FORM
+    N = length(widths)
+    P = ntuple(v -> randn(rng, M, widths[v]), N)
+    return LazyRes{FORM, M, N, typeof(kernel)}(P, randn(rng, M), SVector{N, Int}(vi), kernel, zeros(M), zeros(M, sum(widths)), zeros(sum(widths)))
+end
+NLLSModel.ndeps(::LazyRes{F, M, N}) where {F, M, N} = static(N)
+NLLSModel.nres(::LazyRes{F, M}) where {F, M} = F === :svector ? static(M) : M
+NLLSModel.varindices(r::LazyRes) = r.vi
+NLLSModel.getvars(r::LazyRes{F, M, N}, vars::AbstractVector) where {F, M, N} = ntuple(v -> vars[r.vi[v]]::Vector{Float64}, Val(N))
+NLLSModel.robustkernel(r::LazyRes) = r.kernel
+Base.eltype(::LazyRes) = Float64
+function lazyrow(r::LazyRes, xs, k)
+    s = 0.0
+    for v in eachindex(xs), j in eachindex(xs[v])
+        s += 0.5 * (xs[v][j] - r.P[v][k, j])^2
+    end
+    return s - r.d[k]
+end
+function NLLSModel.computeresidual(r::LazyRes{F, M}, xs...) where {F, M}
+    F === :adjoint && return lazyrow(r, xs, 1)
+    F === :svector && return SVector{M}(ntuple(k -> lazyrow(r, xs, k), Val(M)))
+    return [lazyrow(r, xs, k) for k in 1:M]
+end
+function NLLSModel.computeresjac(varflags, r::LazyRes{F, M, N}, xs...) where {F, M, N}
+    col = 0
+    for v in 1:N
+        NLLSModel.bitiset(varflags, v) || continue
+        for j in eachindex(xs[v]), k in 1:M
+            r.J[k, col + j] = xs[v][j] - r.P[v][k, j]
+        end
+        col += length(xs[v])
+    end
+    for k in 1:M
+        r.r[k] = lazyrow(r, xs, k)
+    end
+    J = view(r.J, :, 1:col)
+    if F === :adjoint
+        copyto!(r.u, 1, r.J, 1, col)
+        return r.r[1], view(r.u, 1:col)'
+    end
+    F === :svector && return SVector{M}(ntuple(k -> r.r[k], Val(M))), col == size(r.J, 2) ? r.J : copy(J)
+    return r.r, col == size(r.J, 2) ? r.J : copy(J)
+end
+
+# The same cost with its gradient and Hessian formed (BLAS products), as a user's `computecostgradhess` returns them: the
+# reference for the lazy one, and a check that a full g and H still work
+struct Formed{R} <: NLLSModel.AbstractCost
+    res::R
+end
+NLLSModel.ndeps(c::Formed) = NLLSModel.ndeps(c.res)
+NLLSModel.varindices(c::Formed) = NLLSModel.varindices(c.res)
+NLLSModel.getvars(c::Formed, vars::AbstractVector) = NLLSModel.getvars(c.res, vars)
+Base.eltype(::Formed) = Float64
+NLLSModel.computecost(c::Formed, xs...) = NLLSModel.computecost(c.res, xs...)
+function NLLSModel.computecostgradhess(varflags, c::Formed, xs...)
+    cost, g, H = reference_costgradhess(varflags << static(1), c.res, NLLSModel.robustkernel(c.res), xs)
+    return cost, Vector(g), Matrix(H)
+end
+
+# Two models with the same variables and costs: the lazy costs, and each wrapped in `Formed`
+function lazymodels(rng, FORM, M, widths, deps, ncosts, kernel)
+    vars = [randn(rng, w) for w in widths]
+    costs = [LazyRes{FORM}(rng, M, widths[collect(deps[mod1(c, length(deps))])], deps[mod1(c, length(deps))], kernel) for c in 1:ncosts]
+    lazy = Model(Vector{Float64}, eltype(costs))
+    formed = Model(Vector{Float64}, Formed{eltype(costs)})
+    for v in vars
+        addvariable!(lazy, copy(v))
+        addvariable!(formed, copy(v))
+    end
+    for c in costs
+        addcost!(lazy, c)
+        addcost!(formed, Formed(c))
+    end
+    return lazy, formed
+end
+
+# fdf! of a model with the g and H it fills, as the Hessian-fill benchmark hands them: (fdf!, g, H, x0)
+function fdfargs(model; kw...)
+    f, fdf!, x0, Hp = optimvars(model; kw...)
+    n = length(NLLSModel.getb(fdf!.linsystem))
+    H = Hp isa SparseArrays.AbstractSparseMatrix ? copy(Hp) : zeros(Hp isa AbstractArray ? eltype(Hp) : Float64, n, n)
+    return fdf!, zeros(n), H, x0
+end
+# (cost, g, H as a dense matrix)
+function fdfdense(model; kw...)
+    fdf!, g, H, x0 = fdfargs(model; kw...)
+    c = fdf!(g, H, x0)
+    return c, copy(g), Matrix(H)
+end
+
+# The lazy product of (J, r) accumulated as a dynamic single-variable system accumulates it, then mirrored: (g, H)
+function lazyaccum(J, r, dc, c2)
+    T = eltype(J); n = size(J, 2)
+    b = zeros(n); A = zeros(T, n, n)
+    NLLSModel.addsys!(b, A, NLLSModel.LazyJtr(J, r, convert(T, dc)), NLLSModel.dynamicgram(J, r, dc, c2))
+    for j in 2:n, i in 1:j-1
+        A[i, j] = A[j, i]
+    end
+    return b, A
+end
+lazyaccum!(b, A, J, r, dc, c2) = NLLSModel.addsys!(b, A, NLLSModel.LazyJtr(J, r, convert(eltype(J), dc)), NLLSModel.dynamicgram(J, r, dc, c2))
