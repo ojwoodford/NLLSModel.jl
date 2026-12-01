@@ -29,7 +29,7 @@ SecondOrderOptimizationExt = "SecondOrderOptimization"
 
 [compat]
 BlockLinearSystems = "0.3"
-DampedLinearSolve = "0.1.1"
+DampedLinearSolve = "0.2"
 DiffResults = "1.1"
 FastNorm = "0.3"
 ForwardDiff = "0.10, 1"
