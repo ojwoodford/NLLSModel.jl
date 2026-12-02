@@ -152,6 +152,19 @@ function staticfold!(g, H, ls::LinearSystem, vars, costs::CostStruct)::Float64
     return c
 end
 
+# ---- the evaluation in value form (improvements.md item 19, stage 3): `(cost, g, H)` returned, `g` an `SVector` and `H` the
+# accumulator's `SHermitianCompact`, for an optimizer that takes the linearization as values. The same fold as
+# `staticfold!`, so the same values; nothing is written. On several threads the copies are folded and summed as below,
+# and the sum is read back as values.
+@inline function staticfold(ls::LinearSystem, vars, costs::CostStruct)
+    c, acc = foldcosts(zerosum(ls), ls, vars, costs)
+    return c, acc.g, acc.H
+end
+function staticfold(ls::LinearSystemShared, vars, costs::CostStruct)
+    c = staticfold_shared!(ls, vars, costs)
+    return c, SVector(ls.ls[1].b), SMatrix(ls.ls[1].A)
+end
+
 # On several threads: each task folds its chunk of every cost vector and writes it once into its own copy of the
 # system; the copies are summed as on the in-place path. Each copy holds both triangles, so the sum needs no mirror.
 function staticfold!(g, H, ls::LinearSystemShared{F, V, N}, vars, costs::CostStruct)::Float64 where {F, V, N}

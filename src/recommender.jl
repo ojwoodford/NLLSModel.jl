@@ -209,18 +209,38 @@ end
 # the last w, a unit vector that approaches the weakest direction; ρ is Inf (and w the start) if a solve fails. Undamped,
 # ρ is the condition estimate: a lower bound on the condition number of D^-½ A D^-½, since that matrix has a unit
 # diagonal, so its largest eigenvalue is at least 1, and ρ is at most the largest eigenvalue of its inverse. Overwrites
-# the system's b and x.
+# the system's b and x. The system is changed through the contract's may-mutate forms; returns it first.
 function scaled_inverse_iteration(ls, linsolver::Symbol, sqrtd::Vector{Float64})
     w = inverse_iteration_start(length(sqrtd))
     rho = Inf
     for _ in 1:REC_INVERSE_ITERATIONS
-        DampedLinearSolve.getb(ls) .= sqrtd .* w
-        solve!(ls, linsolver) == Success || return (Inf, w)
+        ls = setb!!(ls, sqrtd .* w)
+        ls, status = solve!!(ls, linsolver)
+        status == Success || return (ls, Inf, w)
         y = sqrtd .* DampedLinearSolve.getx(ls)
         rho = norm(y) # ‖w‖ = 1; positive, since b is not zero
         w = y ./ rho
     end
-    return (rho, w)
+    return (ls, rho, w)
+end
+
+# The system with its right-hand side set to `b`: written into its storage, or by value for a value system (the static
+# system), whose matrix is kept
+setb!!(ls, b) = setb!!(fillsbyvalue(ls), ls, b)
+setb!!(::False, ls, b) = (DampedLinearSolve.getb(ls) .= b; ls)
+setb!!(::True, ls, b) = setsystem(ls, b, DampedLinearSolve.getA(ls))
+
+# The probe's linearization of the system, `(ls, cost)`: `fdf!` into its storage, or, for a value system, into static
+# arrays of the storage's types whose values are then set
+function probelinearize!!(ls, fdf!, x0)
+    if dynamic(fillsbyvalue(ls))
+        g = zero(MVector(DampedLinearSolve.getb(ls)))
+        Hm = zero(MMatrix{length(g), length(g), DampedLinearSolve.systemeltype(ls)})
+        c = fdf!(g, Hm, x0)
+        return setsystem(ls, g, Hm), c
+    end
+    ls = DampedLinearSolve.zero!!(ls)
+    return ls, fdf!(DampedLinearSolve.getb(ls), DampedLinearSolve.getA(ls), x0)
 end
 
 # The order of the unfixed variables in each path's system, as indices into `model.variables`: the Hessian path's from its
@@ -255,8 +275,8 @@ function rank_readings(J, p::Vector{Int}, sqrtd::Vector{Float64}, w::AbstractVec
     scaledproduct(w) = (v[p] .= w ./ sqrtd; J * v) # J D^-½ w, with w permuted into J's column order
     readings = [norm(scaledproduct(w))]
     for _ in 1:refinements
-        DampedLinearSolve.getb(ls) .= view(J' * scaledproduct(w), p)
-        solve!(ls, linsolver) # The factorization that gave w, so it succeeds
+        ls = setb!!(ls, view(J' * scaledproduct(w), p))
+        ls, _ = solve!!(ls, linsolver) # The factorization that gave w, so it succeeds
         w = w .- sqrtd .* DampedLinearSolve.getx(ls)
         w = w ./ norm(w)
         push!(readings, norm(scaledproduct(w)))
@@ -291,8 +311,8 @@ function jacobian_rank_test(model, ls, linsolver::Symbol, d::Vector{Float64}, co
     if !isfinite(condition) # The undamped solve did not succeed: the first damping that factorizes
         damping = NaN
         for λ in REC_RANK_DAMPINGS
-            dampen!(ls, λ, d)
-            rho, w = scaled_inverse_iteration(ls, linsolver, sqrtd)
+            ls = dampen!!(ls, λ, d)
+            ls, rho, w = scaled_inverse_iteration(ls, linsolver, sqrtd)
             isfinite(rho) && (damping = λ; break)
         end
         isnan(damping) && return (:nofactorization, NaN, NaN, nothing, "")
@@ -330,19 +350,24 @@ function recommendoptimizer(model::Model; unfixed=nothing, numthreads=StaticInt(
 
     # Stage 2, the probe: the system the optimizer would build, linearized at the current values, then factorized
     linsolver, rule_l = rule_linsolver(allresiduals, kind)
-    ls = isnothing(H) ? makehessiansystem(n, linsolver) : makehessiansystem(H, linsolver)
-    linearize() = (DampedLinearSolve.zero!(ls); fdf!(DampedLinearSolve.getb(ls), DampedLinearSolve.getA(ls), x0))
+    # The system is held in a Ref while the timed closures use it: a value system (the static one) is rebound by each
+    # may-mutate call
+    lsref = Ref(isnothing(H) ? makehessiansystem(n, linsolver) : makehessiansystem(H, linsolver))
+    linearize() = ((lsref[], c_) = probelinearize!!(lsref[], fdf!, x0); c_)
     t_cost = secondcall_seconds(() -> f(x0))
     c = 0.0
     t_linearize = secondcall_seconds(() -> (c = linearize()))
+    ls = lsref[]
     (isfinite(c) && isfinitesystem(ls)) || throw(ArgumentError("The model cannot be linearized at its current values: " *
         (isfinite(c) ? "its Hessian or gradient is not finite." : "its cost is $c.")))
-    d = getdiag!(Vector{Float64}(undef, n), ls)
+    d = getdiag!!(Vector{Float64}(undef, n), ls)
+    d isa Vector{Float64} || (d = Vector{Float64}(d))
     diag_min, diag_max = extrema(d)
     diagspread = diag_min > 0 ? diag_max / diag_min : Inf
     status = Success
-    t_solve = secondcall_seconds(() -> (status = solve!(ls, linsolver)))
-    condition, w = (status == Success && diag_min > 0) ? scaled_inverse_iteration(ls, linsolver, sqrt.(d)) : (Inf, nothing)
+    t_solve = secondcall_seconds(() -> ((lsref[], status) = solve!!(lsref[], linsolver)))
+    ls = lsref[]
+    ls, condition, w = (status == Success && diag_min > 0) ? scaled_inverse_iteration(ls, linsolver, sqrt.(d)) : (ls, Inf, nothing)
 
     # The rank test of the Jacobian, exactly when rule F reads it
     ranktest, rank_damping, rank_t, J_auto, fallback = :notneeded, NaN, NaN, nothing, ""
