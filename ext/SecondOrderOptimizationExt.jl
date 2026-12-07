@@ -29,23 +29,38 @@ end
 # The Hessian formulation: `optimvars`, wrapped in a `HessianObjective`. For a static single-variable system the
 # linearization is handed over as values (`ValueLinearization` over the fold), so that the fold's values reach the
 # optimizer without the write into `g` and `H`; every other system is filled in place by `fdf!`.
-function hessiansetup(model::Model, keywords::NamedTuple)
-    f, fdf!, x0, H = optimvars(model; keywords...)
-    return ModelSetup(HessianObjective(f, hessianlinearization(fdf!); H), f, x0, fdf!)
+# `withhessiansetup` hands the setup to `k` (see `NLLSModel.withoptimvars`), so that a solve built and run in one call is
+# inferred; `hessiansetup` returns it, for a `ModelWorkspace` to keep.
+withhessiansetup(k, model::Model, keywords::NamedTuple) = NLLSModel.withoptimvars(HessianSetupThen(k), model; keywords...)
+hessiansetup(model::Model, keywords::NamedTuple) = withhessiansetup(identity, model, keywords)
+struct HessianSetupThen{K}
+    k::K
 end
+(h::HessianSetupThen)(f, fdf!, x0, H) = h.k(ModelSetup(HessianObjective(f, hessianlinearization(fdf!); H), f, x0, fdf!))
 hessianlinearization(fdf!) = fdf!
 hessianlinearization(fdf!::NLLSModel.SingleVarCostGradHess{<:NLLSModel.UniVariateLSstatic}) = ValueLinearization(NLLSModel.SingleVarValueFold(fdf!))
 
 # The Jacobian formulation: the residual vector and the Jacobian, solved by the optimizer from the Jacobian prototype that
 # `optimvars_nls` returns (its type decides the linear system; the optimizer validates it against `linsolver`). A dense
 # Jacobian forced above `max_dense_bytes` is refused by `optimvars_nls` before it is allocated.
-function jacobiansetup(model::Model, keywords::NamedTuple)
-    f, _, resjac!, x0, J = try
-        optimvars_nls(model; keywords...)
+# `withjacobiansetup` hands the setup to `k`, as `withhessiansetup` does. An `ArgumentError` raised while the setup is built
+# is prefixed; one raised by `k` (by the optimizer) is not, so `JacobianSetupThen` records that `k` was reached.
+function withjacobiansetup(k, model::Model, keywords::NamedTuple)
+    then = JacobianSetupThen(k, Ref(false))
+    try
+        return NLLSModel.withoptimvars_nls(then, model; keywords...)
     catch err
-        err isa ArgumentError ? throw(ArgumentError("formulation = :jacobian: " * err.msg)) : rethrow()
+        err isa ArgumentError && !then.started[] ? throw(ArgumentError("formulation = :jacobian: " * err.msg)) : rethrow()
     end
-    return ModelSetup(JacobianObjective(f, JacobianResJac(resjac!), J), f, x0, resjac!)
+end
+jacobiansetup(model::Model, keywords::NamedTuple) = withjacobiansetup(identity, model, keywords)
+struct JacobianSetupThen{K}
+    k::K
+    started::Base.RefValue{Bool}
+end
+function (j::JacobianSetupThen)(f, _, resjac!, x0, J)
+    j.started[] = true
+    return j.k(ModelSetup(JacobianObjective(f, JacobianResJac(resjac!), J), f, x0, resjac!))
 end
 
 # The start point of a stored setup, read from the model's variables as they are now: a single variable is the model's
@@ -156,17 +171,30 @@ formulation's ($MIN_WORK_PER_THREAD_HESSIAN for `:hessian`, $MIN_WORK_PER_THREAD
 
 $KEYWORDS_DOC"""
 function SecondOrderOptimization.optimize!(model::Model, options::OptimizationOptions=OptimizationOptions();
-        formulation::Symbol=:hessian, callback=nullcallback, workspace=nothing,
+        formulation::Symbol=:hessian, callback::CB=nullcallback, workspace=nothing,
         unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction::Symbol=:auto, storage::Symbol=:auto,
         max_dense_bytes::Integer=MAX_DENSE_BYTES,
         min_work::Integer=(formulation === :jacobian ? MIN_WORK_PER_THREAD_JACOBIAN : MIN_WORK_PER_THREAD_HESSIAN),
-        min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64)
+        min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64) where CB
+    # `callback` is a type parameter, and `precision` (Float64 or Float32 once checked) a `DataType` in `keywords`, which
+    # `withoptimvars` turns into a constant: Julia does not specialize this body on a function or a `Type` it only passes
+    # on, and the setup built below is inferred only when the types of both are known
     checkkeywords(formulation, reduction, storage, precision)
-    keywords = (; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, precision)
+    keywords = (; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, precision = precision::DataType)
     workspace isa ModelWorkspace && return optimize_cached!(model, options, formulation, keywords, callback, workspace)
-    formulation === :jacobian && return runsetup!(model, jacobiansetup(model, keywords), options, callback, workspace)
-    return runsetup!(model, hessiansetup(model, keywords), options, callback, workspace)
+    run = RunSetup(model, options, callback, workspace)
+    formulation === :jacobian && return withjacobiansetup(run, model, keywords)
+    return withhessiansetup(run, model, keywords)
 end
+
+# `runsetup!` on a setup yet to be built, for `withhessiansetup` and `withjacobiansetup`
+struct RunSetup{M, O, CB, W}
+    model::M
+    options::O
+    callback::CB
+    workspace::W
+end
+(r::RunSetup)(s::ModelSetup) = runsetup!(r.model, s, r.options, r.callback, r.workspace)
 
 # The constructors of `ModelWorkspace` (its docstring is in NLLSModel): they need the optimizer's workspace
 NLLSModel.ModelWorkspace() = ModelWorkspace{Any, Any, OptimizationWorkspace{Any, Any}}(nothing, nothing, OptimizationWorkspace())

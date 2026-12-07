@@ -26,11 +26,13 @@ function check_storage(storage::Symbol)
     storage in STORAGE_VALUES || throw(ArgumentError("Unknown storage $(repr(storage)); expected :auto, :dense or :sparse."))
     return storage
 end
-# The element type of the linear system (single-precision.md, decision 6): Float64 or Float32
-const PRECISION_VALUES = (Float64, Float32)
+# The element type of the linear system (single-precision.md, decision 6): Float64 or Float32. Returned as a constant
+# (inferred as `Type{Float64}` or `Type{Float32}`, where the keyword arrives as a `DataType`), so that the code it
+# selects is inferred
 function check_precision(precision)
-    precision in PRECISION_VALUES || throw(ArgumentError("Unknown precision $(repr(precision)); expected Float64 or Float32."))
-    return precision
+    precision === Float64 && return Float64
+    precision === Float32 && return Float32
+    throw(ArgumentError("Unknown precision $(repr(precision)); expected Float64 or Float32."))
 end
 # The wrappers that hand a plain system to external solvers take Float64 only, as they take no elimination
 function check_plain_precision(precision, name)
