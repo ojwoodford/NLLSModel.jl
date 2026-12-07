@@ -906,56 +906,62 @@ What `optimize!(model, options; formulation = :jacobian)` does with each prototy
 $JACOBIAN_FORMULATION_DOC
 
 $KEYWORDS_DOC"""
-function optimvars_nls(
-    problem::Model;
-    unfixed = nothing,
-    numthreads = StaticInt(Threads.nthreads()),
-    reduction::Symbol = :auto,
-    storage::Symbol = :auto,
-    max_dense_bytes::Integer = MAX_DENSE_BYTES,
-    min_work::Integer = MIN_WORK_PER_THREAD_JACOBIAN,
-    min_work_cost::Integer = MIN_WORK_PER_THREAD_COST,
-    precision::Type = Float64,
-)
+optimvars_nls(problem::Model; unfixed = nothing, numthreads = StaticInt(Threads.nthreads()), reduction::Symbol = :auto,
+        storage::Symbol = :auto, max_dense_bytes::Integer = MAX_DENSE_BYTES, min_work::Integer = MIN_WORK_PER_THREAD_JACOBIAN,
+        min_work_cost::Integer = MIN_WORK_PER_THREAD_COST, precision::Type = Float64) =
+    withoptimvars_nls(tuple, problem; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, precision)
+
+# `optimvars_nls`, its results handed to `k`: returns `k(f, res!, resjac!, x0, J_proto)`, called where the functors are
+# built, specialized on their types (as `withoptimvars` on the Hessian path). The layout is built in a branch for each
+# kind of partition, and the variables are chosen in a branch for each kind of index, so that every call below is inferred.
+function withoptimvars_nls(k, problem::Model; unfixed = nothing, numthreads = StaticInt(Threads.nthreads()),
+        reduction::Symbol = :auto, storage::Symbol = :auto, max_dense_bytes::Integer = MAX_DENSE_BYTES,
+        min_work::Integer = MIN_WORK_PER_THREAD_JACOBIAN, min_work_cost::Integer = MIN_WORK_PER_THREAD_COST,
+        precision::Type = Float64)
     check_reduction(reduction)
     check_storage(storage)
-    check_precision(precision)
+    T = check_precision(precision)
     check_jacobian_costs(problem)
-    conv_unfixed = convertunfixed(unfixed, problem)
+    return optimvars_nls_dispatch(k, problem, convertunfixed(unfixed, problem), static(numthreads), reduction, storage,
+        Int(max_dense_bytes), Int(min_work), min_work_cost, T)
+end
+function optimvars_nls_dispatch(k, problem::Model, conv_unfixed, numthreads::StaticInt, reduction::Symbol, storage::Symbol,
+        max_dense_bytes::Int, min_work::Int, min_work_cost::Integer, ::Type{T}) where T
     partition = jacobian_schur_partition(problem, conv_unfixed, reduction)
-    layout, J_proto = build_jacobian_layout(problem, conv_unfixed, storage, Int(max_dense_bytes), partition, Int(dynamic(numthreads)), precision)
-
-    if !isnothing(partition)
-        # The variables in the layout's order (retained, then eliminated), which is the column order of the tables
-        is_single = false
-        unfixed_inds = partition.unfixed_raw[blockorder(layout.schur.structure)]
-    elseif conv_unfixed isa Integer
-        is_single = true
-        unfixed_inds = conv_unfixed
-    elseif count(conv_unfixed) == 1
-        is_single = true
-        unfixed_inds = findfirst(conv_unfixed)
-    else
-        is_single = false
-        unfixed_inds = all(conv_unfixed) ? nothing : findall(conv_unfixed)
+    nchunks = Int(dynamic(numthreads))
+    if isnothing(partition)
+        layout, J_proto = build_jacobian_layout(problem, conv_unfixed, storage, max_dense_bytes, nothing, nchunks, T)
+        # One variable is optimized as a single variable; several in the model's order, or as a subset
+        conv_unfixed isa Integer && return nls_functors(k, problem, conv_unfixed, layout, J_proto, numthreads, min_work, min_work_cost)
+        count(conv_unfixed) == 1 && return nls_functors(k, problem, findfirst(conv_unfixed)::Int, layout, J_proto, numthreads, min_work, min_work_cost)
+        all(conv_unfixed) && return nls_functors(k, problem, nothing, layout, J_proto, numthreads, min_work, min_work_cost)
+        return nls_functors(k, problem, findall(conv_unfixed), layout, J_proto, numthreads, min_work, min_work_cost)
     end
+    layout, J_proto = build_jacobian_layout(problem, conv_unfixed, storage, max_dense_bytes, partition, nchunks, T)
+    # The variables in the layout's order (retained, then eliminated), which is the column order of the tables
+    unfixed_inds = partition.unfixed_raw[blockorder(layout.schur.structure)]
+    return nls_functors(k, problem, unfixed_inds, layout, J_proto, numthreads, min_work, min_work_cost)
+end
 
-    if is_single
+# The functors of `optimvars_nls`, for the unfixed variables `unfixed_inds`: one variable's index, `nothing` for all of
+# them in the model's order, or the indices of several
+function nls_functors(k, problem::Model, unfixed_inds, layout, J_proto, numthreads::StaticInt, min_work::Int, min_work_cost::Integer)
+    if unfixed_inds isa Integer
         x0 = problem.variables[unfixed_inds]
-        f = SingleVarCostFunc(problem, unfixed_inds, static(numthreads), min_work_cost)
+        f = SingleVarCostFunc(problem, unfixed_inds, numthreads, min_work_cost)
     else
         x0 = isnothing(unfixed_inds) ? problem.variables : problem.variables[unfixed_inds]
-        f = MultiVarCostFunc(problem, unfixed_inds, static(numthreads), min_work_cost)
+        f = MultiVarCostFunc(problem, unfixed_inds, numthreads, min_work_cost)
     end
 
     nthreads = threadcount(layout.work, min_work, dynamic(numthreads), costsplit(problem.costs))
     task_results = [TaskResult(0.0, 0, 0, 0.0) for _ in 1:nthreads]
     status = NLSRobustStatus()
 
-    res! = NLSResidual(problem, layout, unfixed_inds, status, Int(min_work), nthreads, task_results)
-    resjac! = NLSResJac(problem, layout, unfixed_inds, status, Int(min_work), nthreads, task_results)
+    res! = NLSResidual(problem, layout, unfixed_inds, status, min_work, nthreads, task_results)
+    resjac! = NLSResJac(problem, layout, unfixed_inds, status, min_work, nthreads, task_results)
 
-    return (f, res!, resjac!, x0, J_proto)
+    return k(f, res!, resjac!, x0, J_proto)
 end
 
 """

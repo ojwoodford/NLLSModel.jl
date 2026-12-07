@@ -182,6 +182,28 @@ fixture("frontdoor", "jacobianformulation", "jacobianproblems")
         @test optimize!(posemodel(), JacobianOptions; reduction=:none, numthreads=static(1)) isa OptimizationResult
     end
 
+    # The setup is built and the optimizer run in one call: an ArgumentError raised by the optimizer (here by the callback)
+    # is not prefixed, only one raised while the setup is built
+    @testset "errors: an ArgumentError from the optimizer is not prefixed" begin
+        model = singleproblem(SVector{3, Float64}, 3, 1)[1]
+        err = try optimize!(model, JacobianOptions; formulation=:jacobian, numthreads=static(1),
+            callback=(args...; kwargs...) -> throw(ArgumentError("from the callback"))); nothing catch e e end
+        @test err == ArgumentError("from the callback")
+    end
+
+    # Without a workspace the setup is built on each call. For a single static variable, it is inferred, apart from the
+    # layout's arrays and the optimizer's choice of a static system from the prototype's size, which is only known at run
+    # time. Measured with MWOptions' settings (2026-12-07): 5 456 bytes on Julia 1.13 and 5 744 on 1.10, against 7 968 on 1.13
+    # while the setup was dispatched at run time.
+    @testset "without a workspace, a single static variable's setup is inferred: $T" for T in (Float64, Float32)
+        model = singleproblem(SVector{3, Float64}, 3, 1)[1]
+        start = copy(model.variables)
+        options = OptimizationOptions(iterator=:levenbergmarquardt, maxiters=50)
+        optimize!(model, options; formulation=:jacobian, numthreads=static(1), precision=T)
+        copyto!(model.variables, start)
+        @test (@allocated optimize!(model, options; formulation=:jacobian, numthreads=static(1), precision=T)) <= 6656
+    end
+
     # NTP1: the front door hands over the Jacobian optimvars_nls chooses, dense or sparse
     @testset "keywords: storage on :jacobian, $name" for (name, make) in (
             ("curve fit, one Vector", () -> curvefit()),
