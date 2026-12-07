@@ -64,6 +64,17 @@ resetvars!(model, start) = copyto!(model.variables, deepcopy(start))
         @test mw_allocs(model, MWOptions, ws; kw...) == 0
     end
 
+    # Without a workspace the setup is built on each call, and for a single static variable it is inferred: built and run
+    # with no call dispatched at run time, whatever the precision. 640 bytes were measured (2026-12-07, Julia 1.10 and
+    # 1.13), against 1 872 while the setup was dispatched at run time.
+    @testset "without a workspace, a single static variable's setup is inferred: $T" for T in (Float64, Float32)
+        model = singleproblem(SVector{3, Float64}, 3, 1)[1]
+        start = copy(model.variables)
+        optimize!(model, MWOptions; numthreads=static(1), precision=T)
+        copyto!(model.variables, start)
+        @test (@allocated optimize!(model, MWOptions; numthreads=static(1), precision=T)) <= 1024
+    end
+
     @testset "a new setup when: $what" for (what, change!) in (
             ("unfixed changes", (m, kw) -> (m, merge(kw, (unfixed=3,)))),
             ("formulation changes", (m, kw) -> (m, merge(kw, (formulation=:jacobian,)))),

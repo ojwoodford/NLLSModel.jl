@@ -230,13 +230,22 @@ function reduced_storage(structure::SchurStructure, storage::Symbol, max_dense_b
     return false, pattern, nothing
 end
 
-function optimvars(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction::Symbol=:auto, storage::Symbol=:auto,
+optimvars(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction::Symbol=:auto, storage::Symbol=:auto,
         max_dense_bytes::Integer=MAX_DENSE_BYTES, min_work::Integer=MIN_WORK_PER_THREAD_HESSIAN,
+        min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64) =
+    withoptimvars(tuple, problem; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, precision)
+
+# `optimvars`, its results handed to `k`: returns `k(f, fdf!, x0, H)`. What the functors are depends on the model's values
+# (one variable or several, the storage, the threads), so `optimvars` cannot be inferred; here `k` is called where each
+# is built, specialized on its types, so that a caller that uses them at once (`optimize!`) makes direct calls, not
+# calls dispatched at run time, and allocates no boxes
+function withoptimvars(k, problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction::Symbol=:auto,
+        storage::Symbol=:auto, max_dense_bytes::Integer=MAX_DENSE_BYTES, min_work::Integer=MIN_WORK_PER_THREAD_HESSIAN,
         min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64)
     check_reduction(reduction)
     check_storage(storage)
-    check_precision(precision)
-    return optimvars_dispatch(problem, convertunfixed(unfixed, problem), static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, precision)
+    T = check_precision(precision)
+    return optimvars_dispatch(k, problem, convertunfixed(unfixed, problem), static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T)
 end
 
 # The static rule for one variable's system: static (stack-allocated `StaticArrays`) when the variable's size is static and
@@ -255,7 +264,7 @@ const MAX_STATIC_SYSTEM = 12
 usesstaticsystem(x0) = isstaticsize(nvars(x0))
 isstaticsize(n) = dynamic(is_static(n)) && n <= MAX_STATIC_SYSTEM
 
-function optimvars_dispatch(problem::Model, unfixed::Integer, numthreads::StaticInt, reduction::Symbol, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}=Float64) where T
+function optimvars_dispatch(k, problem::Model, unfixed::Integer, numthreads::StaticInt, reduction::Symbol, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}=Float64) where T
     check_single_reduction(reduction)
     # One variable's system is always dense (or static)
     storage === :sparse && throw(ArgumentError("storage = :sparse is not available for a single unfixed variable: its Hessian is always dense; use :auto or :dense."))
@@ -273,14 +282,14 @@ function optimvars_dispatch(problem::Model, unfixed::Integer, numthreads::Static
     # The Hessian prototype has the type of the system's own storage (an MMatrix or a Matrix), so buffers built from it
     # take fdf!'s direct-write branch
     H = fill!(copy_structure(ls.ls).A, zero(T))
-    return (f, fdf!, x0, H)
+    return k(f, fdf!, x0, H)
 end
 
-function optimvars_dispatch(problem::Model, unfixed::AbstractVector, numthreads::StaticInt, reduction::Symbol, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}=Float64) where T
+function optimvars_dispatch(k, problem::Model, unfixed::AbstractVector, numthreads::StaticInt, reduction::Symbol, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}=Float64) where T
     isempty(problem.variables) && throw(ArgumentError("The model has no variables"))
     nblocks = sum(unfixed)
     if nblocks == 1
-        return optimvars_dispatch(problem, findfirst(unfixed), numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, T)
+        return optimvars_dispatch(k, problem, findfirst(unfixed), numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, T)
     end
 
     partition = schur_partition(problem, unfixed, reduction)
@@ -327,7 +336,7 @@ function optimvars_dispatch(problem::Model, unfixed::AbstractVector, numthreads:
         f = MultiVarCostFunc(problem, unfixed_inds, numthreads, min_work_cost)
         fdf! = MultiVarSchurFDF(ls_shared, problem, unfixed_inds, plan)
         x0 = problem.variables[unfixed_inds]
-        return (f, fdf!, x0, H)
+        return k(f, fdf!, x0, H)
     end
 
     blocksizes, blockindices, unfixed_inds, is_natural = block_sizes_indices(problem.variables, unfixed)
@@ -351,13 +360,13 @@ function optimvars_dispatch(problem::Model, unfixed::AbstractVector, numthreads:
         lssparse = MultiVariateLSsparse(bsm, blockindices, true)
         ls_shared = sharedlinearsystem(lssparse, workestimates(problem, unfixed).hessianfill, numthreads, costsplit(problem.costs), min_work)
         fdf! = MultiVarSparseFDF(ls_shared, problem, unfixed_sync)
-        return (f, fdf!, x0, lssparse.x.hessian)
+        return k(f, fdf!, x0, lssparse.x.hessian)
     else
         lsdense = MultiVariateLSdense(blocksizes, blockindices, T)
         ls_shared = sharedlinearsystem(lsdense, workestimates(problem, unfixed).hessianfill, numthreads, costsplit(problem.costs), min_work)
         fdf! = MultiVarDenseFDF(ls_shared, problem, unfixed_sync)
         # A Float64 dense Hessian needs no prototype (the optimizer allocates its own); another precision is carried by one
-        return (f, fdf!, x0, T === Float64 ? nothing : zeros(T, len, len))
+        return k(f, fdf!, x0, T === Float64 ? nothing : zeros(T, len, len))
     end
 end
 
