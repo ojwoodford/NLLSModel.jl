@@ -194,7 +194,10 @@ struct RunSetup{M, O, CB, W}
     callback::CB
     workspace::W
 end
-(r::RunSetup)(s::ModelSetup) = runsetup!(r.model, s, r.options, r.callback, r.workspace)
+# Called through a dynamic dispatch: `withhessiansetup` and `withjacobiansetup` call their continuation in every branch of
+# the setup (partition, storage, precision, one variable or several), so an inferred call here would compile the whole
+# solve for every branch, most of them never taken; behind the barrier only the branch taken is compiled, at run time
+(r::RunSetup)(s::ModelSetup) = Base.inferencebarrier(runsetup!)(r.model, s, r.options, r.callback, r.workspace)::OptimizationResult
 
 # The constructors of `ModelWorkspace` (its docstring is in NLLSModel): they need the optimizer's workspace
 NLLSModel.ModelWorkspace() = ModelWorkspace{Any, Any, OptimizationWorkspace{Any, Any}}(nothing, nothing, OptimizationWorkspace())
