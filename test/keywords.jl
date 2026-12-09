@@ -1,5 +1,6 @@
 using NLLSModel, Test, Static, StaticArrays, LinearAlgebra, SparseArrays
 using NLPModels, SecondOrderOptimization
+import BlockLinearSystems
 
 include("fixtures/loader.jl")
 fixture("keywords", "jacobianformulation")
@@ -106,6 +107,34 @@ fixture("keywords", "jacobianformulation")
                 @test ma.variables == mn.variables
             end
         end
+    end
+
+    # Item 17: storage = :blocksparse is built by optimvars_nls only, with reduction = :none; every other entry point refuses it
+    @testset "storage = :blocksparse" begin
+        errof(f) = try f(); nothing catch e e end
+        for red in (:auto, :eliminate)
+            kw = red === :auto ? (; storage=:blocksparse) : (; storage=:blocksparse, reduction=red)
+            e = errof(() -> optimvars_nls(model; kw...))
+            @test e isa ArgumentError && occursin("reduction = :none", e.msg) && occursin(repr(red), e.msg)
+        end
+        @test optimvars_nls(model; storage=:blocksparse, reduction=:none)[5] isa BlockLinearSystems.SparseBlockLinearSystem{Float64}
+        refusals = (("optimvars", (; kw...) -> optimvars(model; kw...)),
+                    ("flat_optimvars_nls", (; kw...) -> flat_optimvars_nls(model; kw...)),
+                    ("nls_callbacks", (; kw...) -> NLLSModel.nls_callbacks(model; kw...)),
+                    ("NLPLSModel", (; kw...) -> NLPLSModel(model; kw...)),
+                    ("NLLSNLSModel", (; kw...) -> NLLSNLSModel(model; kw...)),
+                    ("optimize!", (; kw...) -> optimize!(model, KW_OPTIONS; kw...)),
+                    ("optimize!", (; kw...) -> optimize!(model, KW_OPTIONS; formulation=:jacobian, kw...)),
+                    ("optimize!", (; kw...) -> ModelWorkspace(model, KW_OPTIONS; kw...)),
+                    ("optimize!", (; kw...) -> ModelWorkspace(model, KW_OPTIONS; formulation=:jacobian, kw...)))
+        before = deepcopy(model.variables)
+        @testset "$name, $(collect(keys(extra)))" for (name, entry) in refusals, extra in ((;), (; reduction=:none))
+            e = errof(() -> entry(; storage=:blocksparse, extra...))
+            @test e isa ArgumentError && startswith(e.msg, "$name does not take storage = :blocksparse")
+        end
+        @test model.variables == before # optimize! refused before changing anything
+        e = errof(() -> optimvars_nls(model; storage=:banded))
+        @test e isa ArgumentError && occursin(":auto, :dense, :sparse or :blocksparse", e.msg)
     end
 
     @testset "NLPLSModel works on the full system" begin

@@ -4,7 +4,7 @@
 
 const MAX_DENSE_BYTES = 256 * 1024^2
 const REDUCTION_VALUES = (:auto, :none, :eliminate)
-const STORAGE_VALUES = (:auto, :dense, :sparse)
+const STORAGE_VALUES = (:auto, :dense, :sparse, :blocksparse)
 
 function check_reduction(reduction::Symbol)
     reduction in REDUCTION_VALUES || throw(ArgumentError("Unknown reduction $(repr(reduction)); expected :auto, :none or :eliminate."))
@@ -23,8 +23,14 @@ function check_single_reduction(reduction::Symbol)
     return nothing
 end
 function check_storage(storage::Symbol)
-    storage in STORAGE_VALUES || throw(ArgumentError("Unknown storage $(repr(storage)); expected :auto, :dense or :sparse."))
+    storage in STORAGE_VALUES || throw(ArgumentError("Unknown storage $(repr(storage)); expected :auto, :dense, :sparse or :blocksparse."))
     return storage
+end
+# A block-sparse Jacobian (`storage = :blocksparse`) is built by `optimvars_nls` only, with `reduction = :none`: every other
+# entry point that takes `storage` refuses it up front (rules.md 3)
+function check_no_blocksparse(storage::Symbol, name)
+    storage === :blocksparse && throw(ArgumentError("$name does not take storage = :blocksparse: a block-sparse Jacobian is built by optimvars_nls only, with reduction = :none; use :auto, :dense or :sparse."))
+    return nothing
 end
 # The element type of the linear system (single-precision.md, decision 6): Float64 or Float32. Returned as a constant
 # (inferred as `Type{Float64}` or `Type{Float32}`, where the keyword arrives as a `DataType`), so that the code it

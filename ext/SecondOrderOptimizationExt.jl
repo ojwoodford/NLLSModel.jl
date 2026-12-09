@@ -95,6 +95,7 @@ function checkkeywords(formulation::Symbol, reduction::Symbol, storage::Symbol, 
     formulation in (:hessian, :jacobian) || throw(ArgumentError("Unknown formulation $(repr(formulation)); expected :hessian or :jacobian."))
     NLLSModel.check_reduction(reduction)
     NLLSModel.check_storage(storage)
+    NLLSModel.check_no_blocksparse(storage, "optimize!")
     NLLSModel.check_precision(precision)
     return nothing
 end

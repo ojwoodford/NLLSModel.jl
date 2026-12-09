@@ -8,6 +8,7 @@ const KW_SET = (unfixed=nothing, numthreads=static(2), reduction=:none, storage=
 const KW_ENTRY = (
     ("optimvars", (m; kw...) -> optimvars(m; kw...), KW_SET),
     ("optimvars_nls", (m; kw...) -> optimvars_nls(m; kw...), KW_SET),
+    ("optimvars_nls, block-sparse", (m; kw...) -> optimvars_nls(m; kw...), merge(KW_SET, (storage=:blocksparse,))),
     ("flat_optimvars_nls", (m; kw...) -> flat_optimvars_nls(m; kw...), KW_SET),
     ("optimize!, Hessian", (m; kw...) -> optimize!(deepcopy(m), KW_OPTIONS; kw...), KW_SET),
     ("optimize!, Jacobian", (m; kw...) -> optimize!(deepcopy(m), KW_OPTIONS; formulation=:jacobian, kw...), KW_SET),

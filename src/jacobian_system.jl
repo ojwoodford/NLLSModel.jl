@@ -33,6 +33,8 @@ struct NLSTallLayout{S}
     all_linear::Bool
     work::Int                       # Jacobian-fill estimate, sum of m * (n + 1) (see `workestimates`), compared with min_work
     schur::S                        # With elimination, where each cost's rows go in the tables (`JacobianSchurMap`), otherwise nothing
+    blockpattern::Union{Nothing, SparseMatrixCSC{Int, Int}} # With storage = :blocksparse, the prototype's `indicestransposed`
+                                    # (which a `J` handed to the evaluator must share), otherwise nothing
 end
 
 # Elimination on the Jacobian path: each cost is a row block of the `SchurBlockJacobian`'s layout, which BlockLinearSystems
@@ -279,9 +281,13 @@ function build_jacobian_layout(problem::Model, unfixed, storage::Symbol, max_den
             Int[], col_heights,
             false,
             linear_weights, all_linear,
-            work, schur
+            work, schur, nothing
         ), J_proto
     end
+
+    storage === :blocksparse && return blocksparse_jacobian_layout(K, M, N, resoffsets, resblocksizes, varoffsets, varblocksizes,
+        blockindices, nblocks, costvec_start_idx, dep_start_idx, col_heights, block_cost_counts, linear_weights, all_linear, work,
+        problem, nchunks, T)
 
     # 5. Build sparse structure and sparse_p base pointers
     total_deps = dep_start_idx[K + 1] - 1
@@ -379,8 +385,73 @@ function build_jacobian_layout(problem::Model, unfixed, storage::Symbol, max_den
         sparse_p, col_heights,
         is_dense,
         linear_weights, all_linear,
-        work, nothing
+        work, nothing, nothing
     ), J_proto
+end
+
+# The layout of a block-sparse Jacobian (`storage = :blocksparse`, no elimination) and its prototype, a BlockLinearSystems
+# `SparseBlockLinearSystem{T}`: row block k is cost k's residual, column block b the b-th unfixed variable. Each stored
+# block is contiguous and column-major, so `sparse_p` holds, per (cost, dependency), the first index of its block in `data`.
+function blocksparse_jacobian_layout(K, M, N, resoffsets, resblocksizes, varoffsets, varblocksizes, blockindices, nblocks,
+        costvec_start_idx, dep_start_idx, col_heights, block_cost_counts, linear_weights, all_linear, work, problem::Model,
+        nchunks::Int, ::Type{T}) where T
+    # Block sizes are checked (1 to 65535, BlockLinearSystems' limit) before the pattern or any data is allocated
+    rbs = blockrle_for("storage = :blocksparse: each cost's residual is one row block (block k is cost k). ", resblocksizes)
+    cbs = blockrle_for("storage = :blocksparse: each unfixed variable is one column block (block b is the b-th unfixed variable, in x0's order). ", varblocksizes)
+    # The pattern, transposed: column k lists the column blocks cost k stores, ascending (a cost's dependencies need not be
+    # in its blocks' order); a cost whose variables are all fixed has an empty column
+    colptr = Vector{Int}(undef, K + 1)
+    colptr[1] = 1
+    rowval = Vector{Int}(undef, sum(block_cost_counts; init=0))
+    eachcost(problem.costs) do c, k
+        vinds = varindices(c)
+        q = colptr[k]
+        for d in 1:Int(dynamic(ndeps(c)))
+            b = blockindices[vinds isa Integer ? vinds : vinds[d]]
+            if b > 0
+                rowval[q] = b
+                q += 1
+            end
+        end
+        sort!(view(rowval, colptr[k]:q-1))
+        colptr[k + 1] = q
+    end
+    pattern = SparseMatrixCSC{Bool, Int}(nblocks, K, colptr, rowval, fill(true, length(rowval)))
+    J_proto = SparseBlockLinearSystem{T}(TransposedPattern(pattern), rbs, cbs; nchunks)
+    # Where each (cost, dependency)'s block starts in `data`: looked up in the cost's column, since the order of its
+    # dependencies need not be that of its blocks. A fixed dependency keeps 0.
+    it = J_proto.indicestransposed
+    sparse_p = zeros(Int, dep_start_idx[K + 1] - 1)
+    eachcost(problem.costs) do c, k
+        vinds = varindices(c)
+        for d in 1:Int(dynamic(ndeps(c)))
+            b = blockindices[vinds isa Integer ? vinds : vinds[d]]
+            if b > 0
+                q = findfirst(==(b), view(it.rowval, it.colptr[k]:it.colptr[k + 1] - 1))::Int
+                sparse_p[dep_start_idx[k] + d - 1] = it.nzval[it.colptr[k] + q - 1]
+            end
+        end
+    end
+    return NLSTallLayout(
+        K, M, N, length(J_proto.data),
+        resoffsets, resblocksizes,
+        varoffsets, varblocksizes,
+        blockindices, nblocks,
+        costvec_start_idx, dep_start_idx,
+        sparse_p, col_heights,
+        false,
+        linear_weights, all_linear,
+        work, nothing, it
+    ), J_proto
+end
+
+# `BlockRLE(sizes)`, its size-limit error prefixed with what a block is
+function blockrle_for(what::String, sizes::Vector{Int})
+    try
+        return BlockRLE(sizes)
+    catch e
+        throw(ArgumentError(what * (e::ArgumentError).msg))
+    end
 end
 
 @inline function dispatch_computeresjac(f, nvars_deps, varflags)
@@ -546,6 +617,18 @@ function write_block!(J::AbstractMatrix, src, loffset, k, dep, b, m, nb, layout:
     end
 end
 
+# A block-sparse J: the cost's m × nb block for this variable, contiguous and column-major at its offset in `data`
+function write_block!(J::SparseBlockLinearSystem, src, loffset, k, dep, b, m, nb, layout::NLSTallLayout)
+    p = layout.sparse_p[dep]
+    data = J.data
+    for c_loc in 0:nb-1
+        col_p = p + c_loc * m
+        for r_loc in 0:m-1
+            data[col_p + r_loc] = jacobian_entry(src, r_loc + 1, loffset + c_loc + 1)
+        end
+    end
+end
+
 # Elimination: the cost's rows (its row block) in the columns of the variable's block
 function write_block!(J::SchurBlockJacobian, src, loffset, k, dep, b, m, nb, layout::NLSTallLayout)
     dest = block(J, k, layout.schur.dep_target[dep], m, nb)
@@ -674,7 +757,16 @@ function check_caller_jacobian!(J::SchurBlockJacobian, layout::NLSTallLayout; pr
     prezeroed || zero!(J)
     return nothing
 end
+# A block-sparse `J` must share the prototype's structure (the same `indicestransposed` object): every call writes every stored
+# entry, so it is never zeroed, whatever `prezeroed` says. Its element type is not checked (entries are narrowed as written).
+function check_caller_jacobian!(J::SparseBlockLinearSystem, layout::NLSTallLayout; prezeroed::Bool=false)
+    (layout.blockpattern !== nothing && J.indicestransposed === layout.blockpattern) ||
+        throw(ArgumentError("This SparseBlockLinearSystem has another structure: pass the prototype that optimvars_nls returned for this model with storage = :blocksparse, or a copy_structure of it."))
+    return nothing
+end
 function check_caller_jacobian!(J, layout::NLSTallLayout; prezeroed::Bool=false)
+    layout.blockpattern === nothing ||
+        throw(ArgumentError("This evaluator writes a block-sparse Jacobian: pass the SparseBlockLinearSystem prototype that optimvars_nls returned, or a copy_structure of it."))
     if size(J) != (layout.M, layout.N)
         throw(DimensionMismatch("Jacobian matrix size $(size(J)) does not match expected size ($(layout.M), $(layout.N))"))
     end
@@ -920,6 +1012,8 @@ function withoptimvars_nls(k, problem::Model; unfixed = nothing, numthreads = St
         precision::Type = Float64)
     check_reduction(reduction)
     check_storage(storage)
+    storage === :blocksparse && reduction !== :none &&
+        throw(ArgumentError("storage = :blocksparse requires reduction = :none (got reduction = $(repr(reduction))): a block-sparse Jacobian is not eliminated."))
     T = check_precision(precision)
     check_jacobian_costs(problem)
     return optimvars_nls_dispatch(k, problem, convertunfixed(unfixed, problem), static(numthreads), reduction, storage,
@@ -989,6 +1083,7 @@ function flat_optimvars_nls(
 )
     reduction = check_plain_reduction(reduction, "flat_optimvars_nls")
     check_plain_precision(precision, "flat_optimvars_nls")
+    check_no_blocksparse(storage, "flat_optimvars_nls")
     conv_unfixed = convertunfixed(unfixed, problem)
 
     check_flat_variables(problem, conv_unfixed)
@@ -1080,6 +1175,7 @@ function nls_callbacks(
 )
     check_plain_reduction(reduction, "nls_callbacks")
     check_plain_precision(precision, "nls_callbacks")
+    check_no_blocksparse(storage, "nls_callbacks")
     flat = flat_optimvars_nls(
         problem;
         unfixed = unfixed,

@@ -19,7 +19,7 @@ import ForwardDiff, DiffResults
 using Static, StaticArrays, SparseArrays, LinearAlgebra
 
 import BlockLinearSystems:
-    SparseBlockLinearSystem, DenseBlockLinearSystem, TransposedPattern,
+    SparseBlockLinearSystem, DenseBlockLinearSystem, TransposedPattern, BlockRLE,
     block, zero!, copy_structure,
     symmetrifyfull, symmetrifyfull!, sparse_with_map,
     block_sparse_nnz, computestartindices,

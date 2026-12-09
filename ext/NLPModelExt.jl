@@ -48,6 +48,7 @@ function NLLSModel.NLPLSModel(problem::Model; unfixed=nothing, numthreads=Static
     # Never use the Schur path here: the model works on the full (non-reduced) system
     NLLSModel.check_reduction(reduction)
     NLLSModel.check_plain_precision(precision, "NLPLSModel")
+    NLLSModel.check_no_blocksparse(storage, "NLPLSModel")
     reduction === :eliminate && throw(ArgumentError("NLPLSModel works on the full system: reduction = :eliminate is not supported; use :auto or :none."))
     conv_unfixed = NLLSModel.convertunfixed(unfixed, problem)
     # The solver's x is the flat vector of the variables' values, and the gradient is with respect to the update's step:
@@ -321,6 +322,7 @@ function NLLSModel.NLLSNLSModel(
 )
     reduction = NLLSModel.check_plain_reduction(reduction, "NLLSNLSModel")
     NLLSModel.check_plain_precision(precision, "NLLSNLSModel")
+    NLLSModel.check_no_blocksparse(storage, "NLLSNLSModel")
     flat = flat_optimvars_nls(problem; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost)
 
     islinear(flat) || NLLSModel.throw_nonlinear("NLLSNLSModel", problem)
