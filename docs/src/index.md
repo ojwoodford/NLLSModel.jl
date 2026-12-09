@@ -85,6 +85,9 @@ What it supports, by the `reduction` and `storage` it ends up with and the `lins
 | elimination | dense | `SchurBlockJacobian{Float64, Matrix{Float64}}` | `:auto`, `:qr`, `:cholesky`, `:ldl`; `:lsmr` (with Krylov.jl) |
 | elimination | sparse | `SchurBlockJacobian{Float64, SparseMatrixCSC{Float64, Int}}` | `:auto`, `:qr`, `:cholesky`, `:ldl`; `:lsmr` (with Krylov.jl) |
 
+`storage = :blocksparse` is not a row of this table: `optimize!` refuses it, since no solver here takes a block-sparse
+Jacobian; it is for [`optimvars_nls`](@ref) only, with `reduction = :none`.
+
 `reduction` and `storage` are as for the Hessian path, `:auto` included: elimination when the model has eliminable
 variables and the structure fits (on the Jacobian path also: each eliminated variable is in a cost), the reduced system
 stored by the Hessian path's rule, and without elimination the Jacobian's storage from its fill, never dense above

@@ -64,6 +64,9 @@ const JACOBIAN_FORMULATION_DOC = """
 | elimination | dense | `SchurBlockJacobian{Float64, Matrix{Float64}}` | `:auto`, `:qr`, `:cholesky`, `:ldl`; `:lsmr` (with Krylov.jl) |
 | elimination | sparse | `SchurBlockJacobian{Float64, SparseMatrixCSC{Float64, Int}}` | `:auto`, `:qr`, `:cholesky`, `:ldl`; `:lsmr` (with Krylov.jl) |
 
+`storage = :blocksparse` is not a row of this table: `optimize!` refuses it, since no solver here takes a block-sparse
+Jacobian; it is for [`optimvars_nls`](@ref) only, with `reduction = :none`.
+
 `reduction` and `storage` are as for the Hessian path, `:auto` included: elimination when the model has eliminable
 variables and the structure fits (on the Jacobian path also: each eliminated variable is in a cost), the reduced system
 stored by the Hessian path's rule, and without elimination the Jacobian's storage from its fill, never dense above
@@ -94,6 +97,9 @@ The same for [`optimvars`](@ref), [`optimvars_nls`](@ref), [`flat_optimvars_nls`
   Jacobian is a `Matrix{Float64}` or a `SparseMatrixCSC{Float64, Int}`, and `optimize!(...; formulation = :jacobian)` hands
   either to the optimizer. On the Hessian path a single unfixed variable's Hessian is always dense, so `:sparse` is an
   `ArgumentError` there.
+  `:blocksparse` (a BlockLinearSystems `SparseBlockLinearSystem` Jacobian) is taken by [`optimvars_nls`](@ref) only, and
+  requires `reduction = :none` (with `:auto`, the default, or `:eliminate` it is an `ArgumentError`); `:auto` never
+  chooses it, and every other entry point here (`optimize!` included) refuses it with an `ArgumentError`.
 - `max_dense_bytes = $MAX_DENSE_BYTES` (256 MiB): under `storage = :auto` a dense matrix larger than this is not chosen (it is
   stored sparse instead); under `:dense` a larger one is an `ArgumentError` saying how large it would be, raised before it
   is allocated. A single variable's Hessian has no sparse alternative, so above the cap it is an `ArgumentError` either way.

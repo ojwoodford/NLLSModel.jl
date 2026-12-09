@@ -993,6 +993,16 @@ whole residual into `r`. `RType`, `Matrix{Float64}` or `SparseMatrixCSC{Float64,
 system, chosen by `storage` and `max_dense_bytes` by the Hessian path's rule. `x0` then holds the unfixed variables
 in the partition's order, retained first; [`syncvars!`](@ref) writes a solution back.
 
+With `storage = :blocksparse` (and `reduction = :none`, which it requires) `J_proto` is a BlockLinearSystems
+`SparseBlockLinearSystem{Float64}` (`{Float32}` with `precision = Float32`): row block `k` is cost `k`'s residual, in the
+order of `r`, and column block `b` the `b`-th unfixed variable, in `x0`'s order; each stored block is contiguous and
+column-major. `resjac!` takes the prototype or a `copy_structure` of it (any other `J` is an `ArgumentError`) and writes
+every stored entry on each call, so it never needs zeroing. `mul!(y, J, x)` and `mul!(g, J', r)` are BlockLinearSystems'
+products, threaded on up to `numthreads` threads. A system and its `copy_structure` copies share one product plan:
+products on them must not run at the same time from different tasks. A cost's residual length and an unfixed variable's
+dimension must each be at most 65535 (BlockLinearSystems' block size limit); a larger one is an `ArgumentError`. `optimize!`
+has no solver for this prototype and refuses `storage = :blocksparse`.
+
 What `optimize!(model, options; formulation = :jacobian)` does with each prototype:
 
 $JACOBIAN_FORMULATION_DOC
