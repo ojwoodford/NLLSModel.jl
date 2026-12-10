@@ -244,6 +244,7 @@ function withoptimvars(k, problem::Model; unfixed=nothing, numthreads=StaticInt(
         min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64)
     check_reduction(reduction)
     check_storage(storage)
+    check_no_blocksparse(storage, "optimvars")
     T = check_precision(precision)
     return optimvars_dispatch(k, problem, convertunfixed(unfixed, problem), static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T)
 end
