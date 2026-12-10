@@ -1,6 +1,6 @@
 name = "NLLSModel"
 uuid = "b7e28c5a-4e6f-4d8b-9a1c-5d3e2f1a0b9c"
-version = "0.2.2"
+version = "0.2.3"
 authors = ["Oliver Woodford"]
 
 [deps]
