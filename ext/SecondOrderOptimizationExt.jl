@@ -296,20 +296,59 @@ end
 
 # optimizesingles! (NLLSsolver D6): each named variable optimized on its own, the others fixed. The variables are taken in
 # runs of one type and size; a run's setup (its linear system and the optimizer's workspace) is built for its first
-# variable and retargeted to each of the others, so a run builds one system, whatever its length.
+# variable and retargeted to each of the others, so a run builds one system, whatever its length. On several threads
+# (improvements.md item 35) a run is split into contiguous chunks, each with a setup of its own (NLLSModel's
+# src/singlesthreading.jl), unless some cost depends on two of the named variables: then the whole call is serial.
 function NLLSModel.optimizesingles!(model::Model{VT, CT}, options::OptimizationOptions, variables::Union{Type, AbstractVector{<:Integer}};
-        precision::Type=Float64, max_dense_bytes::Integer=MAX_DENSE_BYTES) where {VT, CT}
+        precision::Type=Float64, max_dense_bytes::Integer=MAX_DENSE_BYTES, numthreads=StaticInt(Threads.nthreads())) where {VT, CT}
     NLLSModel.check_precision(precision)
     indices = NLLSModel.singlesindices(model, variables)
     result = emptyresult(options)
     isempty(indices) && return result
     costsof = NLLSModel.costsbyvariable(model)
+    nthreads = Int(dynamic(numthreads))
+    nthreads > 1 && NLLSModel.singlesshared(model, indices) && (nthreads = 1)
     sub = Model{VT, CT}(model.variables) # Shares the variables with the model; the costs of one variable at a time
     for run in NLLSModel.singlesruns(model, indices)
-        result = optimizerun!(sub, model, options, run, costsof, precision, Int(max_dense_bytes), result)
+        ntasks = nthreads > 1 ? NLLSModel.singlestasks(NLLSModel.singleswork(model, run, costsof), nthreads, length(run)) : 1
+        if ntasks <= 1
+            result = optimizerun!(sub, model, options, run, costsof, precision, Int(max_dense_bytes), result)
+        else
+            result += threadedrun!(model, options, run, costsof, precision, Int(max_dense_bytes), ntasks)
+        end
     end
     return result
 end
+
+# One task's chunk of a threaded run: a sub-model, linear system and workspace of its own
+struct SinglesChunk{M, O, C, P}
+    model::M
+    options::O
+    costsof::C
+    precision::P
+    max_dense_bytes::Int
+end
+function (s::SinglesChunk)(chunk)
+    sub = submodel(s.model)
+    return optimizerun!(sub, s.model, s.options, chunk, s.costsof, s.precision, s.max_dense_bytes, emptyresult(s.options))
+end
+submodel(model::Model{VT, CT}) where {VT, CT} = Model{VT, CT}(model.variables)
+
+# A threaded run: the tasks' results summed in task order, the run's total time its elapsed (wall-clock) time; the other
+# times stay summed over the variables
+function threadedrun!(model::Model, options, run, costsof, precision, max_dense_bytes::Int, ntasks::Int)
+    t0 = time_ns()
+    results = Vector{OptimizationResult}(undef, ntasks)
+    NLLSModel.singles_threaded!(SinglesChunk(model, options, costsof, precision, max_dense_bytes), run, results)
+    r = results[1]
+    for t in 2:ntasks
+        r += results[t]
+    end
+    return withtimetotal(r, time_ns() - t0)
+end
+withtimetotal(r::OptimizationResult, t::Integer) = OptimizationResult(r.startcost, r.bestcost, UInt64(t), r.timeinit, r.timecost,
+    r.timegradient, r.timesolver, r.niterations, r.costcomputations, r.gradientcomputations, r.linearsolves, r.termination,
+    r.iterator, r.initallocations, r.initallocated, r.optimizeallocations, r.optimizeallocated)
 
 # The identity of `+` on results: what a call that optimizes no variable returns
 emptyresult(options::OptimizationOptions) = OptimizationResult(0.0, 0.0, UInt64(0), UInt64(0), UInt64(0), UInt64(0), UInt64(0),

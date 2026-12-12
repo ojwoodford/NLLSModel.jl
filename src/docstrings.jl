@@ -718,7 +718,7 @@ end
 ModelWorkspace
 
 """
-    optimizesingles!(model::Model, options, variables; precision=Float64, max_dense_bytes=$MAX_DENSE_BYTES) -> OptimizationResult
+    optimizesingles!(model::Model, options, variables; precision=Float64, max_dense_bytes=$MAX_DENSE_BYTES, numthreads=StaticInt(Threads.nthreads())) -> OptimizationResult
 
 Optimize each of `variables` on its own, the other variables fixed, and write each solution into `model.variables`: one
 step of an alternation, such as every landmark of a bundle adjustment with the cameras held. `variables` is a type (every
@@ -729,11 +729,22 @@ Each variable is solved on its own costs, as `optimize!(sub, options; unfixed = 
 [`subproblem!`](@ref) `sub` that holds them, and in this order: by size, then by type (in the order in which the types
 first appear in `variables`), and otherwise in the order given. The order matters only when two of the variables share a
 cost: each is solved with those before it at their new values. The variables of one type and size share one linear system
-and one optimizer workspace, so after the first of them a variable costs no allocation; this is what makes it faster than
-that loop.
+and one optimizer workspace (one per task when threaded), so after the first of them a variable costs no allocation;
+this is what makes it faster than that loop.
 
 It returns the sum (`+`) of the variables' results: the costs, counts and times summed, the termination flags or-ed. With
-no variable to optimize, every number in the result is zero. It runs on one thread. `precision` and `max_dense_bytes` are
+no variable to optimize, every number in the result is zero.
+
+On `numthreads` threads (by default every thread Julia has), the variables of a run are split into contiguous chunks, one
+task each, and each task has a linear system and workspace of its own; each variable is still solved on one thread, as
+on one. This is done only when no cost depends on two of the named variables (every landmark with the cameras held,
+say). If some cost does, the whole call runs on one thread, in the order above, and gives the result it gives with
+`numthreads = 1`. Threaded, the solutions and the counts are those of one thread, bit for bit; the summed costs may
+differ in their last bits with the number of threads (they are summed per task, then across tasks), and so may the
+times. The total time of a threaded run is its elapsed (wall-clock) time; the other times stay summed over the variables,
+so on several threads they can add up to more than the total. A run is threaded only if its work (its variables' costs,
+weighted by their size) is at least twice a per-task floor, a starting value not yet measured beyond one machine.
+`precision` and `max_dense_bytes` are
 as for [`optimvars`](@ref); a variable's system is static or dense, never sparse or eliminated. An index out of range, or
 given twice, is an `ArgumentError`.
 
