@@ -3,6 +3,8 @@ using SecondOrderOptimization, OptimizationVariableInterface
 
 include("fixtures/loader.jl")
 fixture("project")
+fixture("eliminablesizes")
+fixture("jacobiancombinations")
 
 # reduction = :project (variable projection, improvements.md item 10): the optimizer sees the retained variables only, and
 # the eliminated ones are re-solved at each point it evaluates
@@ -45,6 +47,37 @@ fixture("project")
         @test g ≈ gf[r] - Hf[r, e] * (Hf[e, e] \ gf[e]) rtol=1e-6 atol=1e-10
     end
 
+    # Immediate reduction (item 10 P-B): each eliminated variable reduced into the reduced system as soon as its costs are
+    # assembled, against the dense formula, on a model with costs of retained variables only (a prior, links) and
+    # eliminated blocks of 1 and of 3 dimensions, each seen by two retained ones
+    @testset "immediate reduction, eliminated blocks of $N" for N in (1, 3)
+        model = sizedmodel(N)
+        f, fdf!, x0, H = optimvars(model; reduction=:project, numthreads=static(1))
+        g = zeros(size(H, 1))
+        c = fdf!(g, H, x0)
+        full = deepcopy(model)
+        _, fdfn!, _, _ = optimvars(full; reduction=:none, numthreads=static(1))
+        n = 18 + 10N
+        gf, Hf = zeros(n), zeros(n, n)
+        cf = fdfn!(gf, Hf, model.variables) # the model holds the re-solved point; the poses are its first six variables
+        Hf = Symmetric(Hf, :U)
+        r = reduce(vcat, [3(k - 1) .+ (1:3) for k in f.retained])
+        e = setdiff(1:n, r)
+        @test c ≈ cf rtol=1e-12
+        @test H ≈ Hf[r, r] - Hf[r, e] * (Hf[e, e] \ Hf[e, r]) rtol=1e-10
+        @test g ≈ gf[r] - Hf[r, e] * (Hf[e, e] \ gf[e]) rtol=1e-8 atol=1e-12
+        @test H == H'
+    end
+
+    # The linearization's memory does not grow with the number of eliminated variables (beyond the index of each model
+    # variable's block, which every path keeps)
+    @testset "the linearization keeps nothing per eliminated variable" begin
+        lin(f) = Base.summarysize((f.systems, f.plan, f.eranges)) - Base.summarysize(f.plan.blockindices)
+        small = optimvars(sizedmodel(3; nlms=10); reduction=:project, numthreads=static(1))[1]
+        large = optimvars(sizedmodel(3; nlms=1000); reduction=:project, numthreads=static(1))[1]
+        @test lin(small) == lin(large)
+    end
+
     # A rejected trial leaves the base set as it was: the eliminated variables of a rejected point are not the start of the
     # next re-solve. Checked with a step that is always rejected (a cost that rises), on both iterators.
     @testset "the base set moves only on an accepted step: $it" for it in (:levenbergmarquardt, :dogleg)
@@ -84,6 +117,35 @@ fixture("project")
         e = model.variables[2:end]
         resolveallocs = projectallocs_resolve(f, x0)
         @test projectallocs_f(f, x0) <= resolveallocs + 256
+    end
+
+    # Every valid (formulation, reduction, storage, linsolver) gives the same undamped step in the retained variables, from
+    # a point where the eliminated variables are solved for the retained ones (there `:project`'s reduced system is the
+    # Schur complement of the full one); `:project` then re-solves the eliminated variables, so only the retained ones are
+    # compared. One Gauss-Newton iteration on a well-conditioned problem.
+    @testset "one step, every valid combination" begin
+        start = sizedmodel(3)
+        f, _, x0, _ = optimvars(start; reduction=:project, numthreads=static(1))
+        f(x0) # the model holds the retained variables and the eliminated ones re-solved at them
+        step(; formulation=:hessian, reduction, storage=:auto, linsolver) = begin
+            m = deepcopy(start)
+            r = optimize!(m, OptimizationOptions(; iterator=:newton, linsolver, maxiters=1); formulation, reduction, storage, numthreads=static(1))
+            @test r.niterations == 1
+            reduce(vcat, m.variables[f.retained] .- start.variables[f.retained])
+        end
+        ref = step(reduction=:none, storage=:dense, linsolver=:cholesky)
+        @test norm(ref) > 1e-3 # a step to compare
+        for (reduction, storage) in ((:none, :dense), (:none, :sparse), (:eliminate, :dense), (:eliminate, :sparse), (:project, :auto)),
+                linsolver in (:auto, :cholesky, :ldl)
+            @testset ":hessian, $reduction, $storage, $linsolver" begin
+                @test step(; reduction, storage, linsolver) ≈ ref rtol=1e-8
+            end
+        end
+        for ((reduction, storage), (_, linsolvers)) in JACOBIAN_TABLE, linsolver in linsolvers
+            @testset ":jacobian, $reduction, $storage, $linsolver" begin
+                @test step(; formulation=:jacobian, reduction, storage, linsolver) ≈ ref rtol=(linsolver === :lsmr ? 1e-5 : 1e-8)
+            end
+        end
     end
 
     @testset "refused where it cannot work" begin

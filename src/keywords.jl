@@ -96,7 +96,9 @@ The same for [`optimvars`](@ref), [`optimvars_nls`](@ref), [`flat_optimvars_nls`
   the retained ones held ([`optimizesingles!`](@ref), on `numthreads` threads, from where they were at the last accepted
   step, with the caller's `OptimizationOptions`), so the cost is the least cost over the eliminated variables. It costs a
   re-solve of every eliminated variable per trial point, and the eliminated variables are not damped (the reduced system
-  is formed with their blocks undamped; the optimizer damps the retained ones). It takes fewer outer iterations where
+  is formed with their blocks undamped; the optimizer damps the retained ones). The reduced system is formed by immediate
+  reduction: each eliminated variable's blocks are folded into it as soon as they are assembled, and none is kept, so
+  its memory does not grow with the number of eliminated variables. It takes fewer outer iterations where
   the eliminated variables are far from their optimum or nonlinear. It needs `SecondOrderOptimization` loaded (the
   re-solves are its), the Hessian path, more than one unfixed variable, eliminated variables each with at least as many
   residual rows as dimensions (an `ArgumentError` otherwise, raised before any work), and the dense reduced system

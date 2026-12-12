@@ -64,7 +64,11 @@ variables only. At each point it evaluates, every eliminated variable is re-solv
 variables held ([`optimizesingles!`](@ref), threaded over the eliminated variables, starting from where they were at the
 last accepted step, with the same `OptimizationOptions`), and the cost is the least cost over the eliminated variables.
 The linearization is reduced to the retained variables with the eliminated blocks undamped, so the optimizer's damping
-acts on the retained variables only.
+acts on the retained variables only. It is reduced as it is formed: the costs are taken eliminated variable by
+eliminated variable, and each one's Hessian block, coupling and gradient are folded into the reduced system as soon as
+they are assembled, so no block is kept per eliminated variable. The memory of the linearization is the dense reduced
+system (one per thread when it is threaded) and one eliminated variable's blocks, whatever the number of eliminated
+variables; `:eliminate` stores every eliminated variable's blocks.
 
 ```julia
 optimize!(problem, options; reduction = :project)

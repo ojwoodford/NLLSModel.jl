@@ -302,27 +302,25 @@ end
 # variables only. At each point it evaluates, the eliminated variables are re-solved to convergence with the retained ones
 # held (`optimizesingles!`, threaded where it is), starting from the base set (where they were at the last accepted step);
 # the result is the working set, tagged with the point it was solved at. `f` always re-solves; `fdf!` re-solves only if
-# it is not called at the tagged point. The linearization is that of every unfixed variable at the tagged point (the Schur
-# machinery of `:eliminate`, its blocks stored), reduced to the retained variables with the eliminated blocks undamped
-# (BlockLinearSystems' `schur_complement!`); the optimizer damps the reduced system, so the retained variables only. The
+# it is not called at the tagged point. The linearization is that of every unfixed variable at the tagged point, reduced
+# to the retained variables with the eliminated blocks undamped, each eliminated variable as soon as its costs are
+# assembled (immediate reduction, NLLSModel's src/immediatereduction.jl): no block is kept per eliminated variable. The
+# optimizer damps the reduced system, so the retained variables only. The
 # callback the optimizer calls after each accepted step copies the working set to the base set (a rejected trial leaves
 # the base set as it was); `syncvars!` writes the retained solution and its eliminated values into the model.
-mutable struct ProjectedProblem{M, FF, FD, HF, X, T, W}
+mutable struct ProjectedProblem{M, FF, SY, X}
     model::M
     retained::Vector{Int}
     eliminated::Vector{Int}
     ffull::FF                  # the cost of every unfixed variable
-    fdffull::FD                # its gradient and Schur Hessian
-    Hfull::HF                  # SchurBlockHessian{T, Matrix{T}}, the blocks stored
-    gfull::Vector{Float64}
-    xfull::X                   # every unfixed variable in the layout order: the retained ones, then the eliminated ones
+    systems::SY                # the immediate reduction's systems, one per thread (NLLSModel's src/immediatereduction.jl)
+    plan::NLLSModel.ImmediatePlan
+    eranges::Vector{UnitRange{Int}} # each thread's eliminated blocks
+    xfull::X                   # every unfixed variable: the retained ones, then the eliminated ones
     base::X                    # the eliminated variables at the last accepted step (the first length(eliminated) entries)
     work::X                    # the eliminated variables re-solved at `tag`
     tag::X                     # the retained variables `work` was solved at
     tagvalid::Bool
-    S::Matrix{T}               # the reduced system and gradient
-    gS::Vector{Float64}
-    reduction::W               # BlockLinearSystems' workspace of the reduction
     options::OptimizationOptions # the re-solves' options
     numthreads::Int
     innersolves::Int           # linear solves and iterations of the re-solves, summed (for measurement)
@@ -335,25 +333,40 @@ copyvars(v::AbstractVector) = (w = similar(v); for i in eachindex(v); w[i] = cop
 
 function NLLSModel.projectsetup(k, model::Model, unfixed, numthreads::StaticInt, max_dense_bytes::Int, min_work::Integer,
         min_work_cost::Integer, ::Type{T}, projectoptions) where T
-    # The stored-block Schur linearization of `:eliminate`, dense reduced system
-    ffull, fdffull, xfull, Hfull = NLLSModel.withoptimvars(tuple, model; unfixed, numthreads, reduction = :eliminate,
-        storage = :dense, max_dense_bytes, min_work, min_work_cost, precision = T)
-    order = fdffull.unfixed_inds
-    nrb = Int(Hfull.structure.nrblocks)
+    partition = NLLSModel.partition_schur_problem(model, unfixed, true)
+    # The block order of :eliminate's Schur layout (BlockLinearSystems' `blockorder`), so that both see the retained
+    # variables in the same order
+    structure = NLLSModel.BlockLinearSystems.SchurStructure(partition.blocksizes, partition.rowblocks;
+        eliminated = partition.eliminated)
+    order = partition.unfixed_raw[NLLSModel.BlockLinearSystems.blockorder(structure)]
+    nrb = count(.!partition.eliminated)
+    structure = nothing
     retained = order[1:nrb]
     eliminated = order[nrb + 1:end]
-    nr = Int(Hfull.structure.nr)
+    neb = length(eliminated)
+    rdims = [Int(dynamic(nvars(model.variables[i]))) for i in retained]
+    edims = [Int(dynamic(nvars(model.variables[i]))) for i in eliminated]
+    nr = sum(rdims)
+    NLLSModel.check_densefits("reduced Hessian", nr, nr, max_dense_bytes, "raise max_dense_bytes, or use reduction = :eliminate", T)
+    blockindices = zeros(UInt, length(model.variables))
+    for (b, v) in enumerate(order)
+        blockindices[v] = b
+    end
+    plan = NLLSModel.ImmediatePlan(model, blockindices, nrb, neb)  # sorts the model's cost vectors
+    n = NLLSModel.threadcount(NLLSModel.workestimates(model, order).hessianfill, min_work, dynamic(numthreads), neb)
+    sys = NLLSModel.ImmediateSchurSystem{T}(blockindices, rdims, maximum(edims; init = 1), length(values(model.costs)))
+    systems = [sys; [NLLSModel.immediatecopy(sys) for _ in 2:n]]
+    ffull = NLLSModel.MultiVarCostFunc(model, order, numthreads, min_work_cost)
     xr = model.variables[retained]
     xe = model.variables[eliminated]
-    p = ProjectedProblem(model, retained, eliminated, ffull, fdffull, Hfull, zeros(nr + sum(Int, Hfull.structure.e_dims; init = 0)),
-        xfull, copyvars(xe), copyvars(xe), copyvars(xr), false, zeros(T, nr, nr), zeros(nr),
-        NLLSModel.BlockLinearSystems.schur_complement_workspace(Hfull), something(projectoptions, OptimizationOptions())::OptimizationOptions,
-        Int(dynamic(numthreads)), 0, 0)
+    p = ProjectedProblem(model, retained, eliminated, ffull, systems, plan, NLLSModel.immediate_ranges(model, plan, n),
+        model.variables[order], copyvars(xe), copyvars(xe), copyvars(xr), false,
+        something(projectoptions, OptimizationOptions())::OptimizationOptions, Int(dynamic(numthreads)), 0, 0)
     return k(p, p, xr, zeros(T, nr, nr))
 end
 
 # The eliminated variables re-solved at the retained ones `x`, from the base set: the working set, tagged `x`
-function resolve!(p::ProjectedProblem{M, FF, FD, HF, X, T}, x) where {M, FF, FD, HF, X, T}
+function resolve!(p::ProjectedProblem, x)
     vars = p.model.variables
     @inbounds for k in eachindex(p.retained)
         vars[p.retained[k]] = copyvar(x[k])
@@ -361,7 +374,7 @@ function resolve!(p::ProjectedProblem{M, FF, FD, HF, X, T}, x) where {M, FF, FD,
     @inbounds for k in eachindex(p.eliminated)
         vars[p.eliminated[k]] = copyvar(p.base[k])
     end
-    r = NLLSModel.optimizesingles!(p.model, p.options, p.eliminated; precision = T, numthreads = p.numthreads)
+    r = NLLSModel.optimizesingles!(p.model, p.options, p.eliminated; precision = eltype(p.systems[1].S), numthreads = p.numthreads)
     p.innersolves += r.linearsolves
     p.inneriterations += r.niterations
     @inbounds for k in eachindex(p.eliminated)
@@ -389,14 +402,14 @@ end
 # The cost at `x`: the least over the eliminated variables, found by re-solving them
 (p::ProjectedProblem)(x) = (resolve!(p, x); p.ffull(fillfull!(p)))
 # The gradient and Hessian of the problem in the retained variables at `x`: the reduction of the full ones, at the
-# working set (re-solved first if `x` is not where it was solved)
+# working set (re-solved first if `x` is not where it was solved), by immediate reduction
 function (p::ProjectedProblem)(g, H, x)
     iscurrent(p, x) || resolve!(p, x)
-    c = p.fdffull(p.gfull, p.Hfull, fillfull!(p))
-    NLLSModel.BlockLinearSystems.schur_complement!(p.S, p.gS, p.Hfull, p.gfull, p.reduction) ||
-        throw(ArgumentError("reduction = :project: an eliminated variable's Hessian block is singular at the re-solved point, so the problem in the retained variables has no Hessian there; use reduction = :eliminate."))
-    copyto!(g, p.gS)
-    copyto!(H, p.S)
+    writepoint!(p)
+    c = NLLSModel.immediate_linearize!(p.systems, p.plan, p.model.variables, p.model.costs, p.eranges)
+    isnan(c) && throw(ArgumentError("reduction = :project: an eliminated variable's Hessian block is singular at the re-solved point, so the problem in the retained variables has no Hessian there; use reduction = :eliminate."))
+    copyto!(g, p.systems[1].gS)
+    copyto!(H, p.systems[1].S)
     return c
 end
 

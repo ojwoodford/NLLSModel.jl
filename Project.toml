@@ -28,7 +28,7 @@ NLPModelExt = "NLPModels"
 SecondOrderOptimizationExt = "SecondOrderOptimization"
 
 [compat]
-BlockLinearSystems = "0.3.4"
+BlockLinearSystems = "0.3.5"
 DampedLinearSolve = "0.2"
 DiffResults = "1.1"
 FastNorm = "0.3"
