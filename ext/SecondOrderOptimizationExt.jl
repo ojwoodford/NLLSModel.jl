@@ -99,7 +99,7 @@ end
 # methods are specialized on it (a function passed through is otherwise not), and a cached call dispatches nothing.
 function runsetup!(model::Model, s::ModelSetup, x0, options, callback::CB, workspace) where CB
     if ismutablevar(x0)
-        result = SecondOrderOptimization.optimize!(x0, s.obj, options; callback, workspace)
+        result = SecondOrderOptimization.optimize!(x0, s.obj, options; callback = projectcallback(callback, s.f, options), workspace)
         syncvars!(model, s.sync, x0)
     else
         x, result = SecondOrderOptimization.optimize(x0, s.obj, options; callback = modelcallback(callback, model, s.f), workspace)
@@ -112,6 +112,8 @@ runsetup!(model::Model, s::ModelSetup, options, callback::CB, workspace) where C
 function checkkeywords(formulation::Symbol, reduction::Symbol, storage::Symbol, precision::Type)
     formulation in (:hessian, :jacobian) || throw(ArgumentError("Unknown formulation $(repr(formulation)); expected :hessian or :jacobian."))
     NLLSModel.check_reduction(reduction)
+    formulation === :jacobian && reduction === :project &&
+        throw(ArgumentError("formulation = :jacobian: reduction = :project is not available on the Jacobian path; use formulation = :hessian, or reduction = :eliminate."))
     NLLSModel.check_storage(storage)
     NLLSModel.check_no_blocksparse(storage, "optimize!")
     NLLSModel.check_precision(precision)
@@ -200,6 +202,7 @@ function SecondOrderOptimization.optimize!(model::Model, options::OptimizationOp
     # on, and the setup built below is inferred only when the types of both are known
     checkkeywords(formulation, reduction, storage, precision)
     keywords = (; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, precision = precision::DataType)
+    reduction === :project && (keywords = (; keywords..., projectoptions = options)) # the re-solves' options (item 10, D11)
     workspace isa ModelWorkspace && return optimize_cached!(model, options, formulation, keywords, callback, workspace)
     run = RunSetup(model, options, callback, workspace)
     formulation === :jacobian && return withjacobiansetup(run, model, keywords)
@@ -228,6 +231,7 @@ function NLLSModel.ModelWorkspace(model::Model, options::OptimizationOptions=Opt
         min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64)
     checkkeywords(formulation, reduction, storage, precision)
     keywords = (; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, precision)
+    reduction === :project && (keywords = (; keywords..., projectoptions = options))
     return typedworkspace(model, newsetup(model, formulation, keywords), options, NLLSModel.setupkey(model, keykeywords(formulation, keywords)))
 end
 function typedworkspace(model::Model, s::ModelSetup, options, key)
@@ -292,6 +296,158 @@ function SecondOrderOptimization.optimize(model::Model, rec::OptimizationRecomme
     copied = deepcopy(model)
     result = SecondOrderOptimization.optimize!(copied, rec; kwargs...)
     return copied, result
+end
+
+# reduction = :project (variable projection, improvements.md item 10). The optimizer sees a problem in the retained
+# variables only. At each point it evaluates, the eliminated variables are re-solved to convergence with the retained ones
+# held (`optimizesingles!`, threaded where it is), starting from the base set (where they were at the last accepted step);
+# the result is the working set, tagged with the point it was solved at. `f` always re-solves; `fdf!` re-solves only if
+# it is not called at the tagged point. The linearization is that of every unfixed variable at the tagged point (the Schur
+# machinery of `:eliminate`, its blocks stored), reduced to the retained variables with the eliminated blocks undamped
+# (BlockLinearSystems' `schur_complement!`); the optimizer damps the reduced system, so the retained variables only. The
+# callback the optimizer calls after each accepted step copies the working set to the base set (a rejected trial leaves
+# the base set as it was); `syncvars!` writes the retained solution and its eliminated values into the model.
+mutable struct ProjectedProblem{M, FF, FD, HF, X, T, W}
+    model::M
+    retained::Vector{Int}
+    eliminated::Vector{Int}
+    ffull::FF                  # the cost of every unfixed variable
+    fdffull::FD                # its gradient and Schur Hessian
+    Hfull::HF                  # SchurBlockHessian{T, Matrix{T}}, the blocks stored
+    gfull::Vector{Float64}
+    xfull::X                   # every unfixed variable in the layout order: the retained ones, then the eliminated ones
+    base::X                    # the eliminated variables at the last accepted step (the first length(eliminated) entries)
+    work::X                    # the eliminated variables re-solved at `tag`
+    tag::X                     # the retained variables `work` was solved at
+    tagvalid::Bool
+    S::Matrix{T}               # the reduced system and gradient
+    gS::Vector{Float64}
+    reduction::W               # BlockLinearSystems' workspace of the reduction
+    options::OptimizationOptions # the re-solves' options
+    numthreads::Int
+    innersolves::Int           # linear solves and iterations of the re-solves, summed (for measurement)
+    inneriterations::Int
+end
+
+copyvar(x) = ismutablevar(x) ? copy(x) : x
+# A copy of a vector of variables, of the same element type
+copyvars(v::AbstractVector) = (w = similar(v); for i in eachindex(v); w[i] = copyvar(v[i]); end; w)
+
+function NLLSModel.projectsetup(k, model::Model, unfixed, numthreads::StaticInt, max_dense_bytes::Int, min_work::Integer,
+        min_work_cost::Integer, ::Type{T}, projectoptions) where T
+    # The stored-block Schur linearization of `:eliminate`, dense reduced system
+    ffull, fdffull, xfull, Hfull = NLLSModel.withoptimvars(tuple, model; unfixed, numthreads, reduction = :eliminate,
+        storage = :dense, max_dense_bytes, min_work, min_work_cost, precision = T)
+    order = fdffull.unfixed_inds
+    nrb = Int(Hfull.structure.nrblocks)
+    retained = order[1:nrb]
+    eliminated = order[nrb + 1:end]
+    nr = Int(Hfull.structure.nr)
+    xr = model.variables[retained]
+    xe = model.variables[eliminated]
+    p = ProjectedProblem(model, retained, eliminated, ffull, fdffull, Hfull, zeros(nr + sum(Int, Hfull.structure.e_dims; init = 0)),
+        xfull, copyvars(xe), copyvars(xe), copyvars(xr), false, zeros(T, nr, nr), zeros(nr),
+        NLLSModel.BlockLinearSystems.schur_complement_workspace(Hfull), something(projectoptions, OptimizationOptions())::OptimizationOptions,
+        Int(dynamic(numthreads)), 0, 0)
+    return k(p, p, xr, zeros(T, nr, nr))
+end
+
+# The eliminated variables re-solved at the retained ones `x`, from the base set: the working set, tagged `x`
+function resolve!(p::ProjectedProblem{M, FF, FD, HF, X, T}, x) where {M, FF, FD, HF, X, T}
+    vars = p.model.variables
+    @inbounds for k in eachindex(p.retained)
+        vars[p.retained[k]] = copyvar(x[k])
+    end
+    @inbounds for k in eachindex(p.eliminated)
+        vars[p.eliminated[k]] = copyvar(p.base[k])
+    end
+    r = NLLSModel.optimizesingles!(p.model, p.options, p.eliminated; precision = T, numthreads = p.numthreads)
+    p.innersolves += r.linearsolves
+    p.inneriterations += r.niterations
+    @inbounds for k in eachindex(p.eliminated)
+        p.work[k] = copyvar(vars[p.eliminated[k]])
+    end
+    @inbounds for k in eachindex(p.retained)
+        p.tag[k] = copyvar(x[k])
+    end
+    p.tagvalid = true
+    return p
+end
+iscurrent(p::ProjectedProblem, x) = p.tagvalid && all(k -> @inbounds(p.tag[k] == x[k]), eachindex(p.tag))
+# Every unfixed variable at the tagged point, in the layout order
+function fillfull!(p::ProjectedProblem)
+    nrb = length(p.retained)
+    @inbounds for k in eachindex(p.retained)
+        p.xfull[k] = copyvar(p.tag[k])
+    end
+    @inbounds for k in eachindex(p.eliminated)
+        p.xfull[nrb + k] = copyvar(p.work[k])
+    end
+    return p.xfull
+end
+
+# The cost at `x`: the least over the eliminated variables, found by re-solving them
+(p::ProjectedProblem)(x) = (resolve!(p, x); p.ffull(fillfull!(p)))
+# The gradient and Hessian of the problem in the retained variables at `x`: the reduction of the full ones, at the
+# working set (re-solved first if `x` is not where it was solved)
+function (p::ProjectedProblem)(g, H, x)
+    iscurrent(p, x) || resolve!(p, x)
+    c = p.fdffull(p.gfull, p.Hfull, fillfull!(p))
+    NLLSModel.BlockLinearSystems.schur_complement!(p.S, p.gS, p.Hfull, p.gfull, p.reduction) ||
+        throw(ArgumentError("reduction = :project: an eliminated variable's Hessian block is singular at the re-solved point, so the problem in the retained variables has no Hessian there; use reduction = :eliminate."))
+    copyto!(g, p.gS)
+    copyto!(H, p.S)
+    return c
+end
+
+# After an accepted step (the optimizer calls its callback once per iteration, at the point it moves to): the working set
+# becomes the base set, and the model holds the point, for a caller's callback that reads it
+struct ProjectCallback{CB, P}
+    callback::CB
+    p::P
+end
+function (c::ProjectCallback)(cost, x, data, iteratedata)
+    p = c.p
+    iscurrent(p, x) || resolve!(p, x)
+    @inbounds for k in eachindex(p.eliminated)
+        p.base[k] = copyvar(p.work[k])
+    end
+    writepoint!(p)
+    return c.callback(cost, x, data, iteratedata)
+end
+function writepoint!(p::ProjectedProblem)
+    vars = p.model.variables
+    @inbounds for k in eachindex(p.retained)
+        vars[p.retained[k]] = copyvar(p.tag[k])
+    end
+    @inbounds for k in eachindex(p.eliminated)
+        vars[p.eliminated[k]] = copyvar(p.work[k])
+    end
+    return p
+end
+# The callback a solve passes to the optimizer: the caller's, wrapped for a projected problem, whose re-solves take the
+# call's options
+projectcallback(callback, f, options) = callback
+function projectcallback(callback, p::ProjectedProblem, options)
+    p.options = options
+    return ProjectCallback(callback, p)
+end
+
+function OptimizationVariableInterface.syncvars!(model::Model, p::ProjectedProblem, x)
+    iscurrent(p, x) || resolve!(p, x)
+    writepoint!(p)
+    return model
+end
+# The start point of a stored setup: the retained variables and the base set from the model as it is now
+function startpoint!(x0, p::ProjectedProblem, model::Model)
+    @inbounds for k in eachindex(p.retained)
+        x0[k] = copyvar(model.variables[p.retained[k]])
+    end
+    @inbounds for k in eachindex(p.eliminated)
+        p.base[k] = copyvar(model.variables[p.eliminated[k]])
+    end
+    p.tagvalid = false
+    return x0
 end
 
 # optimizesingles! (NLLSsolver D6): each named variable optimized on its own, the others fixed. The variables are taken in

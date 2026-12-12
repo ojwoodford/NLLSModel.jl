@@ -1021,6 +1021,7 @@ function withoptimvars_nls(k, problem::Model; unfixed = nothing, numthreads = St
         min_work::Integer = MIN_WORK_PER_THREAD_JACOBIAN, min_work_cost::Integer = MIN_WORK_PER_THREAD_COST,
         precision::Type = Float64)
     check_reduction(reduction)
+    reduction === :project && throw(ArgumentError("reduction = :project is not available on the Jacobian path (optimvars_nls); use the Hessian path (optimvars, or optimize! with formulation = :hessian), or reduction = :eliminate."))
     check_storage(storage)
     storage === :blocksparse && reduction !== :none &&
         throw(ArgumentError("storage = :blocksparse requires reduction = :none (got reduction = $(repr(reduction))): a block-sparse Jacobian is not eliminated."))

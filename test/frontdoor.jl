@@ -208,7 +208,7 @@ fixture("frontdoor", "optimization", "recommender")
             @test !issch(ba; reduction=:none)
             @test !issch(plain) && !issch(plain; reduction=:auto) && !issch(plain; reduction=:none)
             @test_throws ArgumentError optimvars(plain; numthreads=static(1), reduction=:eliminate)
-            @test_throws ArgumentError optimvars(ba; numthreads=static(1), reduction=:project)
+            @test_throws ArgumentError optimvars(ba; numthreads=static(1), reduction=:projection) # :project is a reduction (item 10); an unknown name is refused
             @test_throws ArgumentError optimvars(ba; numthreads=static(1), reduction=:schur)
             @test_throws ArgumentError optimvars(ba; numthreads=static(1), storage=:both)
             @test_throws ArgumentError optimvars(plain; unfixed=1, numthreads=static(1), reduction=:project) # Even for a single variable

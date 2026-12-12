@@ -57,6 +57,26 @@ eliminated variables are eliminated by QR of their rows of the Jacobian, so `Jáµ
 handed to the optimizer is a `SchurBlockJacobian`, and `storage` chooses the storage of the reduced system the same way.
 The Jacobian path also needs each eliminated variable to be in at least one cost.
 
+### Variable projection: `reduction = :project`
+
+`reduction = :project` eliminates the same variables another way. The optimizer is handed a problem in the retained
+variables only. At each point it evaluates, every eliminated variable is re-solved to convergence with the retained
+variables held ([`optimizesingles!`](@ref), threaded over the eliminated variables, starting from where they were at the
+last accepted step, with the same `OptimizationOptions`), and the cost is the least cost over the eliminated variables.
+The linearization is reduced to the retained variables with the eliminated blocks undamped, so the optimizer's damping
+acts on the retained variables only.
+
+```julia
+optimize!(problem, options; reduction = :project)
+```
+
+Its costs: a re-solve of every eliminated variable at each trial point, so an iteration costs more than under
+`:eliminate`; in return it can take fewer iterations when the eliminated variables are far from their optimum, and on a
+problem linear in the eliminated variables its iterates do not depend on their starting values. It needs
+`SecondOrderOptimization` loaded, the Hessian path (`formulation = :hessian`), more than one unfixed variable, eliminated
+variables each with at least as many residual rows as dimensions, and the dense reduced system (`storage = :auto` or
+`:dense`); otherwise it is an `ArgumentError`, raised before any work. `:auto` never chooses it.
+
 ## Choosing a Configuration Automatically
 
 [`recommendoptimizer`](@ref) chooses the formulation, `reduction`, `storage`, linear solver and iterator for a model by

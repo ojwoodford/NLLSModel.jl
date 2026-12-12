@@ -1,0 +1,24 @@
+using NLLSModel, Test, Static, StaticArrays, Random, LinearAlgebra
+using SecondOrderOptimization, OptimizationVariableInterface
+
+include("fixtures/loader.jl")
+fixture("project")
+
+# reduction = :project on several threads (the `threaded` group, run on 1 and on 4 threads): the re-solves are threaded
+# (optimizesingles!), each eliminated variable's solve unchanged, so the solution is that of one thread to rounding
+@testset "project.jl, threaded" begin
+    nt = Threads.nthreads()
+    @testset "at $nt threads as at one: $it" for it in (:levenbergmarquardt, :dogleg)
+        o = OptimizationOptions(iterator=it, maxiters=100)
+        one = expproblem(400)
+        many = deepcopy(one)
+        r1 = optimize!(one, o; reduction=:project, numthreads=static(1))
+        rn = optimize!(many, o; reduction=:project)
+        @test rn.niterations == r1.niterations
+        @test rn.bestcost ≈ r1.bestcost rtol=1e-12
+        # The rates to rounding of the outer path; the eliminated variables to their re-solves' stopping tolerance, which
+        # the threaded cost sum (equal to the last bits) can move them within: 3e-7 relative was seen on an ill-conditioned one
+        @test many.variables[1] ≈ one.variables[1] rtol=1e-8
+        @test all(i -> isapprox(many.variables[i].a, one.variables[i].a; rtol=1e-5), 2:length(one.variables))
+    end
+end
