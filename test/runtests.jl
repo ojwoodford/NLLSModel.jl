@@ -33,7 +33,8 @@ const TEST_GROUPS = (
     threaded = ["multithreading.jl", "gramkernels_threaded.jl", "runtimeblocks_threaded.jl", "optimization_threaded.jl",
         "frontdoor_threaded.jl", "jacobianformulation_threaded.jl", "manyvariables.jl", "jacobianalloc_threaded.jl",
         "jacobianelimination_threaded.jl", "eliminablesizes_threaded.jl", "nls_interface_threaded.jl", "keywords_threaded.jl",
-        "precision_threaded.jl", "staticfold_threaded.jl", "modelworkspace_threaded.jl", "blocksparsejacobian_threaded.jl"],
+        "precision_threaded.jl", "staticfold_threaded.jl", "modelworkspace_threaded.jl", "blocksparsejacobian_threaded.jl",
+        "optimizesingles_threaded.jl"],
     integration = ["nls_integration.jl"],
 )
 const SELECTED_GROUPS = isempty(ARGS) ? collect(keys(TEST_GROUPS)) : Symbol.(ARGS)
