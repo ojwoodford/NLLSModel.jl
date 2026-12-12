@@ -63,7 +63,8 @@ AbstractAdaptiveResidual
 ndeps
 nres
 varindices
-getvars
+vartypes
+adaptivekernel
 computeresidual
 computeresjac
 computecost

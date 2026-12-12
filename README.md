@@ -31,7 +31,7 @@ end
 NLLSModel.ndeps(::OffsetResidual) = static(1)
 NLLSModel.nres(::OffsetResidual) = static(2)
 NLLSModel.varindices(r::OffsetResidual) = SVector(r.varind)
-NLLSModel.getvars(r::OffsetResidual, vars::Vector) = (vars[r.varind]::SVector{2, Float64},)
+NLLSModel.vartypes(::Type{<:OffsetResidual}) = Tuple{SVector{2, Float64}}
 NLLSModel.computeresidual(r::OffsetResidual, x) = x - r.target
 Base.eltype(::OffsetResidual) = Float64
 
@@ -75,6 +75,7 @@ What it supports, by the `reduction` and `storage` it ends up with and the `lins
 | no elimination | sparse | `SparseMatrixCSC{Float64, Int}` | `:auto`, `:qr`; `:lsmr` (with Krylov.jl) |
 | elimination | dense | `SchurBlockJacobian{Float64, Matrix{Float64}}` | `:auto`, `:qr`, `:cholesky`, `:ldl`; `:lsmr` (with Krylov.jl) |
 | elimination | sparse | `SchurBlockJacobian{Float64, SparseMatrixCSC{Float64, Int}}` | `:auto`, `:qr`, `:cholesky`, `:ldl`; `:lsmr` (with Krylov.jl) |
+| `:project` | dense | `Matrix{Float64}`: the triangular factor of the reduced Jacobian (`optimize!` only) | `:auto`, `:qr`; `:lsmr` (with Krylov.jl) |
 
 `storage = :blocksparse` is not a row of this table: `optimize!` refuses it, since no solver here takes a block-sparse
 Jacobian; it is for `optimvars_nls` only, with `reduction = :none`.

@@ -3,23 +3,23 @@
 # defaults. Their checks and their description live here, once.
 
 const MAX_DENSE_BYTES = 256 * 1024^2
-const REDUCTION_VALUES = (:auto, :none, :eliminate)
+const REDUCTION_VALUES = (:auto, :none, :eliminate, :project)
 const STORAGE_VALUES = (:auto, :dense, :sparse, :blocksparse)
 
 function check_reduction(reduction::Symbol)
-    reduction in REDUCTION_VALUES || throw(ArgumentError("Unknown reduction $(repr(reduction)); expected :auto, :none or :eliminate."))
+    reduction in REDUCTION_VALUES || throw(ArgumentError("Unknown reduction $(repr(reduction)); expected :auto, :none, :eliminate or :project."))
     return reduction
 end
 # The wrappers that hand a plain Jacobian to external solvers (`flat_optimvars_nls`, `nls_callbacks`, `NLLSNLSModel`) cannot
 # eliminate: `:auto` does not eliminate there, and `:eliminate` is refused up front. Returns the reduction to build with.
 function check_plain_reduction(reduction::Symbol, name)
     check_reduction(reduction)
-    reduction === :eliminate && throw(ArgumentError("$name hands a plain Jacobian to external solvers, which cannot eliminate variables: reduction = :eliminate is not supported; use :auto or :none (neither eliminates here)."))
+    reduction in (:eliminate, :project) && throw(ArgumentError("$name hands a plain Jacobian to external solvers, which cannot eliminate variables: reduction = $(repr(reduction)) is not supported; use :auto or :none (neither eliminates here)."))
     return :none
 end
 # A single unfixed variable is never eliminated: `:eliminate` is refused for it up front, on both paths (rules.md 3)
 function check_single_reduction(reduction::Symbol)
-    reduction === :eliminate && throw(ArgumentError("reduction = :eliminate needs more than one unfixed variable; use :auto or :none."))
+    reduction in (:eliminate, :project) && throw(ArgumentError("reduction = $(repr(reduction)) needs more than one unfixed variable; use :auto or :none."))
     return nothing
 end
 function check_storage(storage::Symbol)
@@ -63,6 +63,7 @@ const JACOBIAN_FORMULATION_DOC = """
 | no elimination | sparse | `SparseMatrixCSC{Float64, Int}` | `:auto`, `:qr`; `:lsmr` (with Krylov.jl) |
 | elimination | dense | `SchurBlockJacobian{Float64, Matrix{Float64}}` | `:auto`, `:qr`, `:cholesky`, `:ldl`; `:lsmr` (with Krylov.jl) |
 | elimination | sparse | `SchurBlockJacobian{Float64, SparseMatrixCSC{Float64, Int}}` | `:auto`, `:qr`, `:cholesky`, `:ldl`; `:lsmr` (with Krylov.jl) |
+| `:project` | dense | `Matrix{Float64}`: the triangular factor of the reduced Jacobian (`optimize!` only) | `:auto`, `:qr`; `:lsmr` (with Krylov.jl) |
 
 `storage = :blocksparse` is not a row of this table: `optimize!` refuses it, since no solver here takes a block-sparse
 Jacobian; it is for [`optimvars_nls`](@ref) only, with `reduction = :none`.
@@ -91,6 +92,21 @@ The same for [`optimvars`](@ref), [`optimvars_nls`](@ref), [`flat_optimvars_nls`
   eliminated variables are eliminated by QR), which also needs every eliminated variable to be in a cost. The wrappers
   that hand a plain Jacobian to external solvers (`flat_optimvars_nls`, `NLLSNLSModel`) never eliminate: there `:auto`
   does not eliminate and `:eliminate` is an `ArgumentError`. A single unfixed variable is never eliminated under `:auto`, and `:eliminate` is an `ArgumentError` there.
+  `:project` (variable projection) eliminates the same variables in another way: the optimizer sees a problem in the
+  retained variables only, and at each point it evaluates, the eliminated variables are re-solved to convergence with
+  the retained ones held ([`optimizesingles!`](@ref), on `numthreads` threads, from where they were at the last accepted
+  step, with the caller's `OptimizationOptions`), so the cost is the least cost over the eliminated variables. It costs a
+  re-solve of every eliminated variable per trial point, and the eliminated variables are not damped (the reduced system
+  is formed with their blocks undamped; the optimizer damps the retained ones). The reduced system is formed by immediate
+  reduction: each eliminated variable's blocks are folded into it as soon as they are assembled, and none is kept, so
+  its memory does not grow with the number of eliminated variables. It takes fewer outer iterations where
+  the eliminated variables are far from their optimum or nonlinear. It needs `SecondOrderOptimization` loaded (the
+  re-solves are its), more than one unfixed variable, eliminated variables each with at least as many
+  residual rows as dimensions (an `ArgumentError` otherwise, raised before any work), and the dense reduced system
+  (`storage = :auto` or `:dense`; `:sparse` is an `ArgumentError`). `:auto` never chooses it. The wrappers above
+  and `optimvars_nls` refuse it with an `ArgumentError`. With `formulation = :jacobian` each eliminated variable's rows of
+  the Jacobian are reduced by QR and folded into a running triangular factor of the reduced Jacobian, which is what the
+  optimizer is handed; no normal equations are formed, and the memory is as above.
 - `storage = :auto`: storage of the matrix the solver receives: the Hessian, the reduced system under elimination (on
   either path), or the Jacobian. `:auto` chooses from the structure (the sparsity of the Hessian, the predicted fill of the reduced
   system's Cholesky factor, or the fill of the Jacobian); `:dense` and `:sparse` force the choice. On the Jacobian path the

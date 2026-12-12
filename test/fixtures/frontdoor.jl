@@ -14,7 +14,7 @@ NLLSModel.ndeps(::Tgt) = static(1)
 NLLSModel.nres(::Tgt{<:StaticVector{N}}) where N = static(N)
 NLLSModel.nres(r::Tgt{<:Vector}) = length(r.t)
 NLLSModel.varindices(r::Tgt) = r.i
-NLLSModel.getvars(r::Tgt{V}, vars::AbstractVector) where V = (vars[r.i]::V,)
+NLLSModel.vartypes(::Type{<:Tgt{V}}) where V = Tuple{V}
 NLLSModel.computeresidual(r::Tgt, x) = (x .+ 0.1 .* x .^ 3) .- (r.t .+ 0.1 .* r.t .^ 3)
 Base.eltype(::Tgt) = Float64
 
@@ -27,7 +27,7 @@ end
 NLLSModel.ndeps(::Lnk) = static(2)
 NLLSModel.nres(r::Lnk) = length(r.d)
 NLLSModel.varindices(r::Lnk) = SVector(r.i, r.j)
-NLLSModel.getvars(r::Lnk, vars::AbstractVector) = (vars[r.i]::Vector{Float64}, vars[r.j]::Vector{Float64})
+NLLSModel.vartypes(::Type{<:Lnk}) = Tuple{Vector{Float64}, Vector{Float64}}
 NLLSModel.computeresidual(r::Lnk, a, b) = a .- b .- r.d
 Base.eltype(::Lnk) = Float64
 
@@ -93,7 +93,7 @@ NLLSModel.ndeps(::LinTgt) = static(1)
 NLLSModel.nres(::LinTgt{<:StaticVector{N}}) where N = static(N)
 NLLSModel.nres(r::LinTgt{<:Vector}) = length(r.t)
 NLLSModel.varindices(::LinTgt) = 1
-NLLSModel.getvars(::LinTgt{V}, vars::AbstractVector) where V = (vars[1]::V,)
+NLLSModel.vartypes(::Type{<:LinTgt{V}}) where V = Tuple{V}
 NLLSModel.computeresidual(r::LinTgt, x) = x - r.t
 NLLSModel.computeresjac(::StaticInt{1}, r::LinTgt{<:StaticVector{N}}, x) where N = (x - r.t, SMatrix{N, N, Float64}(I))
 NLLSModel.computeresjac(::StaticInt{1}, r::LinTgt{<:Vector}, x) = (r.r .= x .- r.t; (r.r, r.J))

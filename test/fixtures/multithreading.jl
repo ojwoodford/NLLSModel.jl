@@ -11,7 +11,7 @@ end
 NLLSModel.ndeps(::MTTestScalarRes) = static(1)
 NLLSModel.nres(::MTTestScalarRes) = 1
 NLLSModel.varindices(res::MTTestScalarRes) = res.ind
-NLLSModel.getvars(res::MTTestScalarRes, vars::AbstractVector) = (vars[res.ind]::Float64,)
+NLLSModel.vartypes(::Type{<:MTTestScalarRes}) = Tuple{Float64}
 NLLSModel.computeresidual(res::MTTestScalarRes, x) = x - res.val
 Base.eltype(::MTTestScalarRes) = Float64
 
@@ -23,7 +23,7 @@ end
 NLLSModel.ndeps(::MTTestPairRes) = static(2)
 NLLSModel.nres(::MTTestPairRes) = static(1)
 NLLSModel.varindices(res::MTTestPairRes) = SVector(res.i, res.j)
-NLLSModel.getvars(res::MTTestPairRes, vars::AbstractVector) = (vars[res.i]::Float64, vars[res.j]::Float64)
+NLLSModel.vartypes(::Type{<:MTTestPairRes}) = Tuple{Float64, Float64}
 NLLSModel.computeresidual(res::MTTestPairRes, x, y) = SVector(x - y - res.val)
 Base.eltype(::MTTestPairRes) = Float64
 
@@ -34,7 +34,7 @@ end
 NLLSModel.ndeps(::MTTestDynamicRes) = static(1)
 NLLSModel.nres(::MTTestDynamicRes) = static(1)
 NLLSModel.varindices(::MTTestDynamicRes) = 1
-NLLSModel.getvars(::MTTestDynamicRes, vars::AbstractVector) = (vars[1]::Vector{Float64},)
+NLLSModel.vartypes(::Type{<:MTTestDynamicRes}) = Tuple{Vector{Float64}}
 NLLSModel.computeresidual(res::MTTestDynamicRes, w) = dot(res.X, w) - res.y
 Base.eltype(::MTTestDynamicRes) = Float64
 
@@ -49,7 +49,7 @@ end
 NLLSModel.ndeps(::WBARes) = static(2)
 NLLSModel.nres(::WBARes) = static(2)
 NLLSModel.varindices(r::WBARes) = SVector(r.cam, r.pt)
-NLLSModel.getvars(r::WBARes, vars::AbstractVector) = (vars[r.cam]::SVector{9, Float64}, vars[r.pt]::SVector{3, Float64})
+NLLSModel.vartypes(::Type{<:WBARes}) = Tuple{SVector{9, Float64}, SVector{3, Float64}}
 const WBA_EVALS = Threads.Atomic{Int}(0) # residual evaluations, for counting how often a cost is linearized
 function NLLSModel.computeresidual(r::WBARes, c, p)
     Threads.atomic_add!(WBA_EVALS, 1)
@@ -79,7 +79,7 @@ end
 NLLSModel.ndeps(::WProcRes) = static(1)
 NLLSModel.nres(::WProcRes{D}) where D = static(D)
 NLLSModel.varindices(::WProcRes) = 1
-NLLSModel.getvars(::WProcRes, vars::AbstractVector) = (vars[1]::Vector{Float64},)
+NLLSModel.vartypes(::Type{<:WProcRes}) = Tuple{Vector{Float64}}
 function wrotate(x, b, d)
     W = zeros(eltype(x), d, d); k = 1
     for j in 1:d, i in j+1:d
@@ -109,7 +109,7 @@ end
 NLLSModel.ndeps(::WDynRes) = static(2)
 NLLSModel.nres(r::WDynRes) = length(r.meas)
 NLLSModel.varindices(r::WDynRes) = SVector(r.i, r.j)
-NLLSModel.getvars(r::WDynRes, vars::AbstractVector) = (vars[r.i]::Vector{Float64}, vars[r.j]::Vector{Float64})
+NLLSModel.vartypes(::Type{<:WDynRes}) = Tuple{Vector{Float64}, Vector{Float64}}
 NLLSModel.computeresidual(r::WDynRes, a, b) = [sum(a) * (1 + 0.1k) - b[mod1(k, length(b))]^2 - r.meas[k] for k in eachindex(r.meas)]
 Base.eltype(::WDynRes) = Float64
 

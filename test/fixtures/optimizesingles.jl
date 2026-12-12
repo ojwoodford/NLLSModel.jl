@@ -43,3 +43,12 @@ function runallocs(sub, model, options, run, costsof, f, fdf!, x0, H, ws, result
     SinglesExt.optimizerun!(sub, model, options, run, costsof, f, fdf!, x0, H, ws, result)
     return @allocated SinglesExt.optimizerun!(sub, model, options, run, costsof, f, fdf!, x0, H, ws, result)
 end
+
+# A larger bundle adjustment, for a run of landmarks long enough to be threaded at the per-task floor
+function bigbaproblem()
+    Random.seed!(11)
+    return perturb_ba_problem(create_ba_problem(10, 2000, 0.3), 0.003, 0.001)
+end
+
+# The bytes one task's chunk allocates, after a warm-up call on the same chunk (in a function, for concrete types)
+chunkallocs(chunk, vars) = (chunk(vars); @allocated chunk(vars))

@@ -9,7 +9,7 @@ WideLinear{N1, N2}(A::SMatrix{M, L, Float64, ML}, b) where {M, N1, N2, L, ML} = 
 NLLSModel.ndeps(::WideLinear) = static(2)
 NLLSModel.nres(::WideLinear{M}) where M = static(M)
 NLLSModel.varindices(::WideLinear) = SVector(1, 2)
-NLLSModel.getvars(::WideLinear{M, N1, N2}, vars::AbstractVector) where {M, N1, N2} = (vars[1]::SVector{N1, Float64}, vars[2]::SVector{N2, Float64})
+NLLSModel.vartypes(::Type{<:WideLinear{M, N1, N2}}) where {M, N1, N2} = Tuple{SVector{N1, Float64}, SVector{N2, Float64}}
 NLLSModel.computeresidual(r::WideLinear, x, y) = r.A * vcat(x, y) - r.b
 Base.eltype(::WideLinear) = Float64
 

@@ -9,7 +9,7 @@ end
 NLLSModel.ndeps(::ChainRes) = static(2)
 NLLSModel.nres(::ChainRes) = static(2)
 NLLSModel.varindices(r::ChainRes) = SVector(r.i, r.j)
-NLLSModel.getvars(r::ChainRes{V}, vars::AbstractVector) where V = (vars[r.i]::V, vars[r.j]::V)
+NLLSModel.vartypes(::Type{<:ChainRes{V}}) where V = Tuple{V, V}
 NLLSModel.computeresidual(r::ChainRes, a, b) = SVector(a[1] - b[1] + 0.1 * a[2] * b[2], a[2] - b[2]) - r.meas
 Base.eltype(::ChainRes) = Float64
 
@@ -31,7 +31,7 @@ end
 NLLSModel.ndeps(::OneRes) = static(1)
 NLLSModel.nres(::OneRes) = static(1)
 NLLSModel.varindices(::OneRes) = 1
-NLLSModel.getvars(::OneRes, vars::Vector) = (vars[1]::Vector{Float64},)
+NLLSModel.vartypes(::Type{<:OneRes}) = Tuple{Vector{Float64}}
 NLLSModel.computeresidual(r::OneRes{true}, x) = x[1] * x[2] - r.meas
 NLLSModel.computeresidual(r::OneRes{false}, x) = SVector(x[1] * x[2] - r.meas)
 Base.eltype(::OneRes) = Float64

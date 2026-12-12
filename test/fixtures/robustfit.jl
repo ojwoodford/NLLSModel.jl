@@ -26,8 +26,8 @@ end
 NLLSModel.ndeps(::PairVolumeAdaptive) = static(2)
 NLLSModel.nres(::PairVolumeAdaptive) = static(2)
 NLLSModel.varindices(r::PairVolumeAdaptive) = r.varind
-NLLSModel.getvars(r::PairVolumeAdaptive{K}, vars::Vector) where K =
-    (withlogvolume(vars[r.varind[1]]::K, r.logvolume), vars[r.varind[2]]::SVector{2, Float64})
+NLLSModel.vartypes(::Type{PairVolumeAdaptive{K}}) where K = Tuple{K, SVector{2, Float64}}
+NLLSModel.adaptivekernel(r::PairVolumeAdaptive, kernel) = withlogvolume(kernel, r.logvolume)
 NLLSModel.computeresidual(r::PairVolumeAdaptive, x) = x - r.data
 Base.eltype(::PairVolumeAdaptive) = Float64
 

@@ -28,7 +28,7 @@ end
 NLLSModel.ndeps(::ChainPrior) = static(1)
 NLLSModel.nres(::ChainPrior) = static(3)
 NLLSModel.varindices(r::ChainPrior) = r.i
-NLLSModel.getvars(r::ChainPrior, vars::AbstractVector) = (vars[r.i]::Pose2,)
+NLLSModel.vartypes(::Type{<:ChainPrior}) = Tuple{Pose2}
 NLLSModel.computeresidual(r::ChainPrior, a) = a - r.t
 Base.eltype(::ChainPrior) = Float64
 
@@ -40,7 +40,7 @@ end
 NLLSModel.ndeps(::ChainOdometry) = static(2)
 NLLSModel.nres(::ChainOdometry) = static(3)
 NLLSModel.varindices(r::ChainOdometry) = SVector(r.i, r.j)
-NLLSModel.getvars(r::ChainOdometry, vars::AbstractVector) = (vars[r.i]::Pose2, vars[r.j]::Pose2)
+NLLSModel.vartypes(::Type{<:ChainOdometry}) = Tuple{Pose2, Pose2}
 NLLSModel.computeresidual(r::ChainOdometry, a, b) = relpose(a, b) - r.d
 Base.eltype(::ChainOdometry) = Float64
 
@@ -52,7 +52,7 @@ end
 NLLSModel.ndeps(::ChainSighting) = static(2)
 NLLSModel.nres(::ChainSighting) = static(2)
 NLLSModel.varindices(r::ChainSighting) = SVector(r.i, r.j)
-NLLSModel.getvars(r::ChainSighting, vars::AbstractVector) = (vars[r.i]::Pose2, vars[r.j]::ChainLandmark{Float64})
+NLLSModel.vartypes(::Type{<:ChainSighting}) = Tuple{Pose2, ChainLandmark{Float64}}
 NLLSModel.computeresidual(r::ChainSighting, p, l) = sighting(p, l.p) - r.z
 Base.eltype(::ChainSighting) = Float64
 
@@ -105,7 +105,7 @@ end
 NLLSModel.ndeps(::FlatSighting) = static(2)
 NLLSModel.nres(::FlatSighting) = static(2)
 NLLSModel.varindices(r::FlatSighting) = SVector(r.i, r.j)
-NLLSModel.getvars(r::FlatSighting, vars::AbstractVector) = (vars[r.i]::Pose2, vars[r.j]::FlatLandmark{Float64})
+NLLSModel.vartypes(::Type{<:FlatSighting}) = Tuple{Pose2, FlatLandmark{Float64}}
 NLLSModel.computeresidual(r::FlatSighting, p, l) = l.p - p[SOneTo(2)] - r.z
 Base.eltype(::FlatSighting) = Float64
 

@@ -11,7 +11,7 @@ end
 ndeps(::PrecompilePrior) = static(1)
 nres(::PrecompilePrior) = static(3)
 varindices(r::PrecompilePrior) = SVector(r.v)
-getvars(r::PrecompilePrior, vars::Vector) = (vars[r.v]::SVector{3, Float64},)
+vartypes(::Type{<:PrecompilePrior}) = Tuple{SVector{3, Float64}}
 computeresidual(r::PrecompilePrior, x) = x - r.target
 Base.eltype(::PrecompilePrior) = Float64
 
@@ -23,7 +23,7 @@ end
 ndeps(::PrecompileLink) = static(2)
 nres(::PrecompileLink) = static(1)
 varindices(r::PrecompileLink) = SVector(r.a, r.b)
-getvars(r::PrecompileLink, vars::Vector) = (vars[r.a]::SVector{3, Float64}, vars[r.b]::SVector{3, Float64})
+vartypes(::Type{<:PrecompileLink}) = Tuple{SVector{3, Float64}, SVector{3, Float64}}
 computeresidual(r::PrecompileLink, x, y) = SVector(sqrt(sum(abs2, x - y)) - r.d)
 Base.eltype(::PrecompileLink) = Float64
 
@@ -42,7 +42,7 @@ end
 ndeps(::PrecompileObs) = static(2)
 nres(::PrecompileObs) = static(2)
 varindices(r::PrecompileObs) = SVector(r.c, r.p)
-getvars(r::PrecompileObs, vars::Vector) = (vars[r.c]::SVector{6, Float64}, vars[r.p]::PrecompilePoint{Float64})
+vartypes(::Type{<:PrecompileObs}) = Tuple{SVector{6, Float64}, PrecompilePoint{Float64}}
 function computeresidual(r::PrecompileObs, c, p)
     q = p.p + SVector(c[4], c[5], c[6]) + SVector(c[2] * p.p[3] - c[3] * p.p[2], c[3] * p.p[1] - c[1] * p.p[3], c[1] * p.p[2] - c[2] * p.p[1])
     return SVector(q[1] / q[3], q[2] / q[3]) - r.z
@@ -61,7 +61,7 @@ PrecompileRow(p, d, v) = PrecompileRow(p, d, v, zeros(length(p)))
 ndeps(::PrecompileRow) = static(1)
 nres(::PrecompileRow) = 1
 varindices(r::PrecompileRow) = r.v
-getvars(r::PrecompileRow, vars::Vector) = (vars[r.v]::Vector{Float64},)
+vartypes(::Type{<:PrecompileRow}) = Tuple{Vector{Float64}}
 computeresidual(r::PrecompileRow, x) = 0.5 * sum(abs2, x .- r.p) - r.d
 function computeresjac(::StaticInt{1}, r::PrecompileRow, x)
     r.u .= x .- r.p
@@ -82,7 +82,7 @@ PrecompileRows(P, d, v, kernel) = PrecompileRows(P, d, v, kernel, zeros(size(P, 
 ndeps(::PrecompileRows) = static(1)
 nres(r::PrecompileRows) = size(r.P, 1)
 varindices(r::PrecompileRows) = r.v
-getvars(r::PrecompileRows, vars::Vector) = (vars[r.v]::Vector{Float64},)
+vartypes(::Type{<:PrecompileRows}) = Tuple{Vector{Float64}}
 robustkernel(r::PrecompileRows) = r.kernel
 computeresidual(r::PrecompileRows, x) = [0.5 * sum(j -> abs2(x[j] - r.P[k, j]), eachindex(x)) - r.d[k] for k in eachindex(r.d)]
 function computeresjac(::StaticInt{1}, r::PrecompileRows, x)
@@ -108,7 +108,7 @@ end
 ndeps(::PrecompileRowsAD) = static(1)
 nres(r::PrecompileRowsAD) = size(r.P, 1)
 varindices(r::PrecompileRowsAD) = r.v
-getvars(r::PrecompileRowsAD, vars::Vector) = (vars[r.v]::Vector{Float64},)
+vartypes(::Type{<:PrecompileRowsAD}) = Tuple{Vector{Float64}}
 precompile_row(r, x, k) = 0.5 * sum(j -> abs2(x[j] - r.P[k, j]), eachindex(x)) - r.d[k]
 computeresidual(r::PrecompileRowsAD, x) = size(r.P, 1) == 1 ? precompile_row(r, x, 1) : [precompile_row(r, x, k) for k in eachindex(r.d)]
 Base.eltype(::PrecompileRowsAD) = Float64
@@ -127,7 +127,7 @@ PrecompilePair(p, q, y, a, b) = PrecompilePair(p, q, y, a, b, zeros(2), zeros(2,
 ndeps(::PrecompilePair) = static(2)
 nres(::PrecompilePair) = 2
 varindices(r::PrecompilePair) = SVector(r.a, r.b)
-getvars(r::PrecompilePair, vars::Vector) = (vars[r.a]::Vector{Float64}, vars[r.b]::Vector{Float64})
+vartypes(::Type{<:PrecompilePair}) = Tuple{Vector{Float64}, Vector{Float64}}
 computeresidual(r::PrecompilePair, a, b) = [sum(a .* r.p) + 0.1 * a[1] * b[1] - r.y[1], sum(b .* r.q) - r.y[2]]
 function computeresjac(varflags, r::PrecompilePair, a, b)
     # The workload unfixes both variables
@@ -156,7 +156,7 @@ PrecompileAdaptive{K}(data) where K = PrecompileAdaptive{K}(data, zeros(2, 3))
 ndeps(::PrecompileAdaptive) = static(2)
 nres(::PrecompileAdaptive) = static(2)
 varindices(::PrecompileAdaptive) = SVector(1, 2)
-getvars(::PrecompileAdaptive{K}, vars::Vector) where K = (vars[1]::K, vars[2]::Vector{Float64})
+vartypes(::Type{<:PrecompileAdaptive{K}}) where K = Tuple{K, Vector{Float64}}
 computeresidual(r::PrecompileAdaptive, x) = SVector(x[1] * x[2], x[3]) - r.data
 function computeresjac(varflags, r::PrecompileAdaptive, x)
     r.jac[1, 1] = x[2]; r.jac[1, 2] = x[1]; r.jac[1, 3] = 0.0
