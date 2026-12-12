@@ -66,6 +66,8 @@ hessianlinearization(fdf!::NLLSModel.SingleVarCostGradHess{<:NLLSModel.UniVariat
 function withjacobiansetup(k, model::Model, keywords::NamedTuple)
     then = JacobianSetupThen(k, Ref(false))
     try
+        # Projection evaluates its reduced system through the projected problem, not `optimvars_nls`'s functors
+        keywords.reduction === :project && return NLLSModel.withprojectnls(ProjectJacobianThen(then), model; keywords...)
         return NLLSModel.withoptimvars_nls(then, model; keywords...)
     catch err
         err isa ArgumentError && !then.started[] ? throw(ArgumentError("formulation = :jacobian: " * err.msg)) : rethrow()
@@ -79,6 +81,14 @@ end
 function (j::JacobianSetupThen)(f, _, resjac!, x0, J)
     j.started[] = true
     return j.k(ModelSetup(JacobianObjective(f, JacobianResJac(resjac!), J), f, x0, resjac!))
+end
+
+struct ProjectJacobianThen{K}
+    then::K
+end
+function (j::ProjectJacobianThen)(p, _, x0, J)
+    j.then.started[] = true
+    return j.then.k(ModelSetup(JacobianObjective(p, p, J), p, x0, p))
 end
 
 # The start point of a stored setup, read from the model's variables as they are now: a single variable is the model's
@@ -112,11 +122,18 @@ runsetup!(model::Model, s::ModelSetup, options, callback::CB, workspace) where C
 function checkkeywords(formulation::Symbol, reduction::Symbol, storage::Symbol, precision::Type)
     formulation in (:hessian, :jacobian) || throw(ArgumentError("Unknown formulation $(repr(formulation)); expected :hessian or :jacobian."))
     NLLSModel.check_reduction(reduction)
-    formulation === :jacobian && reduction === :project &&
-        throw(ArgumentError("formulation = :jacobian: reduction = :project is not available on the Jacobian path; use formulation = :hessian, or reduction = :eliminate."))
     NLLSModel.check_storage(storage)
     NLLSModel.check_no_blocksparse(storage, "optimize!")
     NLLSModel.check_precision(precision)
+    return nothing
+end
+
+# `:project` on the Jacobian path: the solvers that work on the reduced Jacobian. `:cholesky` and `:ldl` would form its
+# normal equations.
+function checkprojectsolver(formulation::Symbol, reduction::Symbol, options::OptimizationOptions)
+    formulation === :jacobian && reduction === :project || return nothing
+    linsolver = dynamic(options.linsolver)
+    linsolver in (:auto, :qr, :lsmr) || throw(ArgumentError("formulation = :jacobian: reduction = :project takes linsolver = :auto, :qr or :lsmr, which work on the reduced Jacobian (got $(repr(linsolver))); for :cholesky or :ldl use formulation = :hessian."))
     return nothing
 end
 
@@ -201,6 +218,7 @@ function SecondOrderOptimization.optimize!(model::Model, options::OptimizationOp
     # `withoptimvars` turns into a constant: Julia does not specialize this body on a function or a `Type` it only passes
     # on, and the setup built below is inferred only when the types of both are known
     checkkeywords(formulation, reduction, storage, precision)
+    checkprojectsolver(formulation, reduction, options)
     keywords = (; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, precision = precision::DataType)
     reduction === :project && (keywords = (; keywords..., projectoptions = options)) # the re-solves' options (item 10, D11)
     workspace isa ModelWorkspace && return optimize_cached!(model, options, formulation, keywords, callback, workspace)
@@ -230,6 +248,7 @@ function NLLSModel.ModelWorkspace(model::Model, options::OptimizationOptions=Opt
         min_work::Integer=(formulation === :jacobian ? MIN_WORK_PER_THREAD_JACOBIAN : MIN_WORK_PER_THREAD_HESSIAN),
         min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64)
     checkkeywords(formulation, reduction, storage, precision)
+    checkprojectsolver(formulation, reduction, options)
     keywords = (; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, precision)
     reduction === :project && (keywords = (; keywords..., projectoptions = options))
     return typedworkspace(model, newsetup(model, formulation, keywords), options, NLLSModel.setupkey(model, keykeywords(formulation, keywords)))
@@ -304,7 +323,8 @@ end
 # the result is the working set, tagged with the point it was solved at. `f` always re-solves; `fdf!` re-solves only if
 # it is not called at the tagged point. The linearization is that of every unfixed variable at the tagged point, reduced
 # to the retained variables with the eliminated blocks undamped, each eliminated variable as soon as its costs are
-# assembled (immediate reduction, NLLSModel's src/immediatereduction.jl): no block is kept per eliminated variable. The
+# assembled (immediate reduction, NLLSModel's src/immediatereduction.jl, and src/immediatejacobian.jl on the Jacobian path,
+# where `fdf!` is `resjac!` and gives a triangular factor of the reduced Jacobian): no block is kept per eliminated variable. The
 # optimizer damps the reduced system, so the retained variables only. The
 # callback the optimizer calls after each accepted step copies the working set to the base set (a rejected trial leaves
 # the base set as it was); `syncvars!` writes the retained solution and its eliminated values into the model.
@@ -327,12 +347,18 @@ mutable struct ProjectedProblem{M, FF, SY, X}
     inneriterations::Int
 end
 
+# The re-solves' options: the caller's. On the Jacobian path its linear solver is one for the reduced Jacobian, and the
+# re-solves, each a small Hessian system, choose their own.
+resolveoptions(::Vector{<:NLLSModel.ImmediateSchurSystem}, o::OptimizationOptions) = o
+resolveoptions(::Vector{<:NLLSModel.ImmediateQRSystem}, o::OptimizationOptions) = OptimizationOptions(o.reldcost, o.absdcost,
+    o.dstep, o.gtol, o.maxstall, o.stalltol, o.maxiters, o.maxtime, o.iterator, static(:auto), o.callbackchangesstate, o.collectstats)
+
 copyvar(x) = ismutablevar(x) ? copy(x) : x
 # A copy of a vector of variables, of the same element type
 copyvars(v::AbstractVector) = (w = similar(v); for i in eachindex(v); w[i] = copyvar(v[i]); end; w)
 
 function NLLSModel.projectsetup(k, model::Model, unfixed, numthreads::StaticInt, max_dense_bytes::Int, min_work::Integer,
-        min_work_cost::Integer, ::Type{T}, projectoptions) where T
+        min_work_cost::Integer, ::Type{T}, projectoptions, formulation::StaticSymbol{FM}) where {T, FM}
     partition = NLLSModel.partition_schur_problem(model, unfixed, true)
     # The block order of :eliminate's Schur layout (BlockLinearSystems' `blockorder`), so that both see the retained
     # variables in the same order
@@ -347,22 +373,26 @@ function NLLSModel.projectsetup(k, model::Model, unfixed, numthreads::StaticInt,
     rdims = [Int(dynamic(nvars(model.variables[i]))) for i in retained]
     edims = [Int(dynamic(nvars(model.variables[i]))) for i in eliminated]
     nr = sum(rdims)
-    NLLSModel.check_densefits("reduced Hessian", nr, nr, max_dense_bytes, "raise max_dense_bytes, or use reduction = :eliminate", T)
+    jacobian = FM === :jacobian
+    NLLSModel.check_densefits(jacobian ? "reduced Jacobian factor" : "reduced Hessian", nr + jacobian, nr, max_dense_bytes, "raise max_dense_bytes, or use reduction = :eliminate", T)
     blockindices = zeros(UInt, length(model.variables))
     for (b, v) in enumerate(order)
         blockindices[v] = b
     end
     plan = NLLSModel.ImmediatePlan(model, blockindices, nrb, neb)  # sorts the model's cost vectors
-    n = NLLSModel.threadcount(NLLSModel.workestimates(model, order).hessianfill, min_work, dynamic(numthreads), neb)
-    sys = NLLSModel.ImmediateSchurSystem{T}(blockindices, rdims, maximum(edims; init = 1), length(values(model.costs)))
+    work = NLLSModel.workestimates(model, order)
+    n = NLLSModel.threadcount(jacobian ? work.jacobianfill : work.hessianfill, min_work, dynamic(numthreads), neb)
+    dmax = maximum(edims; init = 1)
+    sys = jacobian ? NLLSModel.ImmediateQRSystem{T}(model, plan, rdims, dmax) :
+        NLLSModel.ImmediateSchurSystem{T}(blockindices, rdims, dmax, length(values(model.costs)))
     systems = [sys; [NLLSModel.immediatecopy(sys) for _ in 2:n]]
     ffull = NLLSModel.MultiVarCostFunc(model, order, numthreads, min_work_cost)
     xr = model.variables[retained]
     xe = model.variables[eliminated]
     p = ProjectedProblem(model, retained, eliminated, ffull, systems, plan, NLLSModel.immediate_ranges(model, plan, n),
         model.variables[order], copyvars(xe), copyvars(xe), copyvars(xr), false,
-        something(projectoptions, OptimizationOptions())::OptimizationOptions, Int(dynamic(numthreads)), 0, 0)
-    return k(p, p, xr, zeros(T, nr, nr))
+        resolveoptions(systems, something(projectoptions, OptimizationOptions())), Int(dynamic(numthreads)), 0, 0)
+    return k(p, p, xr, zeros(T, nr + jacobian, nr))
 end
 
 # The eliminated variables re-solved at the retained ones `x`, from the base set: the working set, tagged `x`
@@ -374,7 +404,7 @@ function resolve!(p::ProjectedProblem, x)
     @inbounds for k in eachindex(p.eliminated)
         vars[p.eliminated[k]] = copyvar(p.base[k])
     end
-    r = NLLSModel.optimizesingles!(p.model, p.options, p.eliminated; precision = eltype(p.systems[1].S), numthreads = p.numthreads)
+    r = NLLSModel.optimizesingles!(p.model, p.options, p.eliminated; precision = eltype(p.systems[1].E), numthreads = p.numthreads)
     p.innersolves += r.linearsolves
     p.inneriterations += r.niterations
     @inbounds for k in eachindex(p.eliminated)
@@ -401,15 +431,15 @@ end
 
 # The cost at `x`: the least over the eliminated variables, found by re-solving them
 (p::ProjectedProblem)(x) = (resolve!(p, x); p.ffull(fillfull!(p)))
-# The gradient and Hessian of the problem in the retained variables at `x`: the reduction of the full ones, at the
-# working set (re-solved first if `x` is not where it was solved), by immediate reduction
+# The gradient and Hessian of the problem in the retained variables at `x` (on the Jacobian path the residual and
+# Jacobian, as a triangular factor): the reduction of the full ones, at the working set (re-solved first if `x` is not
+# where it was solved), by immediate reduction
 function (p::ProjectedProblem)(g, H, x)
     iscurrent(p, x) || resolve!(p, x)
     writepoint!(p)
     c = NLLSModel.immediate_linearize!(p.systems, p.plan, p.model.variables, p.model.costs, p.eranges)
     isnan(c) && throw(ArgumentError("reduction = :project: an eliminated variable's Hessian block is singular at the re-solved point, so the problem in the retained variables has no Hessian there; use reduction = :eliminate."))
-    copyto!(g, p.systems[1].gS)
-    copyto!(H, p.systems[1].S)
+    NLLSModel.immediate_output!(g, H, p.systems[1])
     return c
 end
 
@@ -442,7 +472,7 @@ end
 # call's options
 projectcallback(callback, f, options) = callback
 function projectcallback(callback, p::ProjectedProblem, options)
-    p.options = options
+    p.options = resolveoptions(p.systems, options)
     return ProjectCallback(callback, p)
 end
 

@@ -153,6 +153,34 @@ end
     return nothing
 end
 
+# One cost assembled into the system, and the system zeroed (the Jacobian form's methods: src/immediatejacobian.jl)
+@inline immediate_cost!(sys::ImmediateSchurSystem, vars, cost) = costgradhess!(sys, vars, cost)
+function immediate_zero!(sys::ImmediateSchurSystem)
+    fill!(sys.S, 0)
+    fill!(sys.gS, 0)
+    return sys
+end
+# The threads' systems joined into the first, and the reduced system completed: the upper triangle copied to the lower
+function immediate_join!(systems::Vector{<:ImmediateSchurSystem})
+    sys = systems[1]
+    for t in 2:length(systems)
+        sys.S .+= systems[t].S
+        sys.gS .+= systems[t].gS
+    end
+    S = sys.S
+    @inbounds for j in axes(S, 2), i in 1:j - 1
+        S[j, i] = S[i, j]
+    end
+    return sys
+end
+immediate_check!(::Vector{<:ImmediateSchurSystem}) = nothing
+# The reduced gradient and Hessian into the optimizer's
+function immediate_output!(g, H, sys::ImmediateSchurSystem)
+    copyto!(g, sys.gS)
+    copyto!(H, sys.S)
+    return nothing
+end
+
 # The plan: the model's cost vectors sorted by eliminated variable, those without one last (the threaded Schur plan's
 # sort), and each thread's range of eliminated blocks. Nothing is stored per eliminated variable: a thread finds the
 # start of its range in each cost vector by bisection and walks on with one cursor per cost vector.
@@ -191,7 +219,7 @@ function groupcosts!(sys, vars, vecs::Tuple, plan, cursors, k::Int, e::Int)
     c = 0.0
     @inbounds i = cursors[k]
     @inbounds while i <= length(v) && plankey(plan, v[i]) == e
-        c += costgradhess!(sys, vars, v[i])
+        c += immediate_cost!(sys, vars, v[i])
         i += 1
     end
     @inbounds cursors[k] = i
@@ -204,16 +232,15 @@ function tailcosts!(sys, vars, vecs::Tuple, plan, k::Int, t::Int, n::Int)
     lo = firstcost(plan, v, plan.neb + 1)
     c = 0.0
     @inbounds for i in (lo - 1) .+ chunk_indices(length(v) - lo + 1, n, t)
-        c += costgradhess!(sys, vars, v[i])
+        c += immediate_cost!(sys, vars, v[i])
     end
     return c + tailcosts!(sys, vars, Base.tail(vecs), plan, k + 1, t, n)
 end
 
 # The eliminated blocks `erange` and the tail's chunk t of n into `sys` (zeroed first). Returns the cost, NaN if an
 # eliminated block's Hessian is not positive definite.
-function immediate_fill!(sys::ImmediateSchurSystem, plan::ImmediatePlan, vars, costs::CostStruct, erange, t::Int, n::Int)
-    fill!(sys.S, 0)
-    fill!(sys.gS, 0)
+function immediate_fill!(sys, plan::ImmediatePlan, vars, costs::CostStruct, erange, t::Int, n::Int)
+    immediate_zero!(sys)
     vecs = values(costs)
     c = 0.0
     if !isempty(erange)
@@ -229,7 +256,7 @@ function immediate_fill!(sys::ImmediateSchurSystem, plan::ImmediatePlan, vars, c
 end
 
 # The reduced system of the whole problem: on one thread, or on `length(copies) + 1` threads, each with a reduced system
-# of its own (D12's per-thread copies), summed into `sys` at the end. The upper triangle is then copied to the lower.
+# of its own (D12's per-thread copies), joined into the first at the end. NaN, and nothing joined, if a block is singular.
 struct ImmediateArgs{S, P, V, C, R}
     systems::S
     plan::P
@@ -242,7 +269,7 @@ function immediate_task!(a::ImmediateArgs, t::Int)
     @inbounds a.results[t] = immediate_fill!(a.systems[t], a.plan, a.vars, a.costs, a.ranges[t], t, length(a.systems))
     return nothing
 end
-function immediate_linearize!(systems::Vector{<:ImmediateSchurSystem}, plan::ImmediatePlan, vars, costs::CostStruct, eranges)
+function immediate_linearize!(systems::Vector, plan::ImmediatePlan, vars, costs::CostStruct, eranges)
     n = length(systems)
     sys = systems[1]
     if n == 1
@@ -259,15 +286,9 @@ function immediate_linearize!(systems::Vector{<:ImmediateSchurSystem}, plan::Imm
         for t in 1:n
             c += args.results[t]
         end
-        for t in 2:n
-            sys.S .+= systems[t].S
-            sys.gS .+= systems[t].gS
-        end
     end
-    S = sys.S
-    @inbounds for j in axes(S, 2), i in 1:j - 1
-        S[j, i] = S[i, j]
-    end
+    immediate_check!(systems)
+    isnan(c) || immediate_join!(systems)
     return c
 end
 

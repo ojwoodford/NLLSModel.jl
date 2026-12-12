@@ -101,6 +101,19 @@ function check_jacobian_costs(problem::Model)
     return nothing
 end
 
+# An adaptive kernel's own variable must be fixed: the Jacobian path cannot optimize it
+function check_fixed_adaptive(problem::Model, blockindices)
+    eachcost(problem.costs) do c, k
+        if c isa AbstractAdaptiveResidual
+            v1 = varindices(c)[1]
+            if blockindices[v1] != 0
+                throw(ArgumentError("optimvars_nls does not support unfixed AbstractAdaptiveRobustifier variables (found unfixed adaptive variable $v1 in cost $k)"))
+            end
+        end
+    end
+    return nothing
+end
+
 # Elimination on the Jacobian path: the partition of the Hessian path (`schur_partition`), provided every eliminated variable is
 # in a cost (QR cannot eliminate a block of the Jacobian with no rows). A single unfixed variable is never partitioned,
 # as on the Hessian path.
@@ -218,15 +231,7 @@ function build_jacobian_layout(problem::Model, unfixed, storage::Symbol, max_den
         end
     end
 
-    # Check adaptive residuals for unfixed adaptive variables
-    eachcost(problem.costs) do c, k
-        if c isa AbstractAdaptiveResidual
-            v1 = varindices(c)[1]
-            if blockindices[v1] != 0
-                throw(ArgumentError("optimvars_nls does not support unfixed AbstractAdaptiveRobustifier variables (found unfixed adaptive variable $v1 in cost $k)"))
-            end
-        end
-    end
+    check_fixed_adaptive(problem, blockindices)
 
     varblocksizes = Vector{Int}(undef, nblocks)
     varoffsets = Vector{Int}(undef, nblocks + 1)
@@ -489,6 +494,11 @@ end
     view(r, layout.resoffsets[k]:(layout.resoffsets[k] + layout.resblocksizes[k] - 1))
 @inline residual_rows(r, J::SchurBlockJacobian, k::Int, layout::NLSTallLayout) = residual_block(J, k, layout.resblocksizes[k])
 
+# Cost `k`'s residual rows and the square root of its linear kernel's weight, stored per cost in the layout
+# (`ImmediateLayout`, src/immediatejacobian.jl, which keeps nothing per cost, has methods of its own)
+@inline layoutrows(layout::NLSTallLayout, cost, k::Int) = layout.resblocksizes[k]
+@inline layoutweight(layout::NLSTallLayout, kernel, k::Int) = layout.linear_weights[k]
+
 # Single residual evaluation returning (cost, clamped, err_code, err_val)
 # How a non-linear robust kernel reweights a residual (shared by the residual and the residual+Jacobian evaluators)
 const WEIGHT_ZERO = 0       # zero the residual (and Jacobian) rows
@@ -528,7 +538,7 @@ function robust_weights(kernel, s)
 end
 
 # `rv` is the cost's residual rows (`residual_rows`)
-function eval_single_res!(rv, vars, cost, k::Int, layout::NLSTallLayout, status::NLSRobustStatus)
+function eval_single_res!(rv, vars, cost, k::Int, layout, status::NLSRobustStatus)
     vars_k = costvars(cost, vars)
 
     if cost isa AbstractAdaptiveResidual
@@ -547,7 +557,7 @@ function eval_single_res!(rv, vars, cost, k::Int, layout::NLSTallLayout, status:
     end
 
     if layout.all_linear || islinearkernel(kernel)
-        w = layout.linear_weights[k]
+        w = layoutweight(layout, kernel, k)
         if w == 0.0
             rv .= 0.0
             return 0.0, 0, 0, 0.0
@@ -664,9 +674,9 @@ end
 @inline split_kernel(cost, vars_k, varflags) = (robustkernel(cost), vars_k, ndeps(cost), varflags)
 
 # The same kernel for every kind of `J`: only where the rows are written differs (`residual_rows`, `write_block!`)
-function eval_single_resjac!(r, J, vars, cost, k::Int, layout::NLSTallLayout, status::NLSRobustStatus)
+function eval_single_resjac!(r, J, vars, cost, k::Int, layout, status::NLSRobustStatus)
     vars_k = costvars(cost, vars)
-    m_k = layout.resblocksizes[k]
+    m_k = layoutrows(layout, cost, k)
     rv = residual_rows(r, J, k, layout)
 
     varflags = cost_varflags(layout.blockindices, cost)
@@ -689,7 +699,7 @@ function eval_single_resjac!(r, J, vars, cost, k::Int, layout::NLSTallLayout, st
     end
 
     if layout.all_linear || islinearkernel(kernel)
-        w = layout.linear_weights[k]
+        w = layoutweight(layout, kernel, k)
         if w == 0.0
             rv .= 0.0
             write_cost_jacobian!(J, 0.0, k, layout, cost)
@@ -1021,7 +1031,7 @@ function withoptimvars_nls(k, problem::Model; unfixed = nothing, numthreads = St
         min_work::Integer = MIN_WORK_PER_THREAD_JACOBIAN, min_work_cost::Integer = MIN_WORK_PER_THREAD_COST,
         precision::Type = Float64)
     check_reduction(reduction)
-    reduction === :project && throw(ArgumentError("reduction = :project is not available on the Jacobian path (optimvars_nls); use the Hessian path (optimvars, or optimize! with formulation = :hessian), or reduction = :eliminate."))
+    reduction === :project && throw(ArgumentError("reduction = :project is not available from optimvars_nls on the Jacobian path; use optimize! with formulation = :jacobian, the Hessian path (optimvars), or reduction = :eliminate."))
     check_storage(storage)
     storage === :blocksparse && reduction !== :none &&
         throw(ArgumentError("storage = :blocksparse requires reduction = :none (got reduction = $(repr(reduction))): a block-sparse Jacobian is not eliminated."))

@@ -397,14 +397,14 @@ end
 # the caller's, from `optimize!`; `nothing` (from `optimvars`) means the default ones.
 function projectsetup end
 function projectoptimvars(k, problem::Model, unfixed, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int,
-        min_work::Integer, min_work_cost::Integer, ::Type{T}, projectoptions) where T
+        min_work::Integer, min_work_cost::Integer, ::Type{T}, projectoptions, formulation::StaticSymbol=static(:hessian)) where T
     isempty(problem.variables) && throw(ArgumentError("The model has no variables"))
     (unfixed isa Integer || count(unfixed) == 1) && check_single_reduction(:project)
     storage === :sparse && throw(ArgumentError("reduction = :project builds a dense reduced system: storage = :sparse is not available with it; use :auto or :dense."))
     isempty(methods(projectsetup)) && throw(ArgumentError("reduction = :project re-solves the eliminated variables with SecondOrderOptimization's optimizer: load it first (using SecondOrderOptimization)."))
     partition = partition_schur_problem(problem, unfixed, true)
     check_determined(problem, partition)
-    return projectsetup(k, problem, unfixed, numthreads, max_dense_bytes, min_work, min_work_cost, T, projectoptions)
+    return projectsetup(k, problem, unfixed, numthreads, max_dense_bytes, min_work, min_work_cost, T, projectoptions, formulation)
 end
 
 # Under :project every eliminated variable is solved on its own, so each must be determined by its costs: at least as many

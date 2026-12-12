@@ -141,10 +141,75 @@ fixture("jacobiancombinations")
                 @test step(; reduction, storage, linsolver) ≈ ref rtol=1e-8
             end
         end
-        for ((reduction, storage), (_, linsolvers)) in JACOBIAN_TABLE, linsolver in linsolvers
+        for ((reduction, storage), (_, linsolvers)) in [collect(JACOBIAN_TABLE); (:project, :auto) => (Matrix{Float64}, (:auto, :qr, :lsmr))], linsolver in linsolvers
             @testset ":jacobian, $reduction, $storage, $linsolver" begin
                 @test step(; formulation=:jacobian, reduction, storage, linsolver) ≈ ref rtol=(linsolver === :lsmr ? 1e-5 : 1e-8)
             end
+        end
+    end
+
+    # The Jacobian path (item 10 P-C): each eliminated variable's rows reduced by QR and folded into a running triangular
+    # factor R, the optimizer's Jacobian
+    @testset "Jacobian path: R is a factor of the Hessian path's reduced system, blocks of $N, $T" for N in (1, 3), T in (Float64, Float32)
+        model = sizedmodel(N)
+        f, fdf!, x0, H = optimvars(deepcopy(model); reduction=:project, numthreads=static(1))
+        g = zeros(size(H, 1))
+        c = fdf!(g, H, x0)
+        s = projectjacobian(deepcopy(model); precision=T)
+        J, r = s.obj.J, zeros(size(H, 1) + 1)
+        @test J isa Matrix{T} && size(J) == (size(H, 1) + 1, size(H, 1))
+        @test s.f(r, J, s.x0) ≈ c rtol=1e-10
+        tol = T === Float64 ? 1e-10 : 1e-4
+        @test istriu(J)
+        @test Float64.(J)' * J ≈ H rtol=tol
+        @test Float64.(J)' * r ≈ g rtol=tol
+        @test projectallocs_linearize(s.f) == 0
+    end
+
+    # Robust kernels (the Triggs correction, IRLS, a constant scale), costs of retained variables only and a fixed variable
+    @testset "Jacobian path: robust kernels" begin
+        model = robustproject()
+        jac = deepcopy(model)
+        s = projectjacobian(jac; unfixed=2:length(model.variables))
+        J, r = s.obj.J, zeros(size(s.obj.J, 1))
+        c = s.f(r, J, s.x0)
+        @test c ≈ NLLSModel.cost(jac) rtol=1e-12 # the model holds the re-solved point
+        # Against the whole Jacobian at that point, its eliminated columns projected out
+        _, _, resjac!, x, Jf = optimvars_nls(jac; unfixed=2:length(model.variables), reduction=:none, storage=:dense, numthreads=static(1))
+        rf = zeros(size(Jf, 1))
+        @test resjac!(rf, Jf, x) ≈ c rtol=1e-12
+        nr = size(J, 2)
+        A, B = Jf[:, 1:nr], Jf[:, nr+1:end]
+        P = I - B * pinv(B)
+        @test J' * J ≈ A' * P * A rtol=1e-9
+        @test J' * r ≈ A' * P * rf atol=1e-9 * norm(A) * norm(rf)
+        @test norm(r) ≈ norm(P * rf) rtol=1e-9
+    end
+
+    @testset "Jacobian path: the optimum of the others, $it, $linsolver" for it in (:levenbergmarquardt, :dogleg), linsolver in (:auto, :qr, :lsmr)
+        o = OptimizationOptions(iterator=it, maxiters=100)
+        mh, mj, me = expproblem(40), expproblem(40), expproblem(40)
+        rh = optimize!(mh, o; reduction=:project, numthreads=static(1))
+        re = optimize!(me, o; formulation=:jacobian, reduction=:eliminate, numthreads=static(1))
+        rj = optimize!(mj, OptimizationOptions(iterator=it, maxiters=100, linsolver=linsolver); formulation=:jacobian, reduction=:project, numthreads=static(1))
+        @test rj.bestcost ≈ rh.bestcost rtol=1e-9
+        @test rj.bestcost ≈ re.bestcost rtol=1e-9
+        @test mj.variables[1] ≈ mh.variables[1] rtol=1e-6
+        @test NLLSModel.cost(mj) ≈ rj.bestcost rtol=1e-12
+    end
+
+    @testset "Jacobian path: nothing kept per eliminated variable, and a ModelWorkspace" begin
+        lin(nlms) = (f = projectjacobian(sizedmodel(3; nlms)).f; Base.summarysize((f.systems, f.plan, f.eranges)) - Base.summarysize(f.plan.blockindices))
+        # (multiples of the number of poses, so that each is seen alike)
+        @test lin(12) == lin(1200)
+        o = OptimizationOptions(maxiters=100)
+        ref, model = expproblem(20), expproblem(20)
+        rref = optimize!(ref, o; formulation=:jacobian, reduction=:project, numthreads=static(1))
+        ws = ModelWorkspace(model, o; formulation=:jacobian, reduction=:project, numthreads=static(1))
+        for _ in 1:2
+            copyto!(model.variables, expproblem(20).variables)
+            r = optimize!(model, o; formulation=:jacobian, reduction=:project, numthreads=static(1), workspace=ws)
+            @test model.variables == ref.variables && r.bestcost == rref.bestcost
         end
     end
 
@@ -153,7 +218,13 @@ fixture("jacobiancombinations")
         @test_throws "needs more than one unfixed variable" optimvars(model; reduction=:project, unfixed=1)
         @test_throws "storage = :sparse" optimvars(model; reduction=:project, storage=:sparse)
         @test_throws "Jacobian path" optimvars_nls(model; reduction=:project)
-        @test_throws "Jacobian path" optimize!(deepcopy(model), OptimizationOptions(); formulation=:jacobian, reduction=:project)
+        for linsolver in (:cholesky, :ldl) # they would form the normal equations
+            o = OptimizationOptions(; linsolver)
+            @test_throws "work on the reduced Jacobian" optimize!(deepcopy(model), o; formulation=:jacobian, reduction=:project)
+            @test_throws "work on the reduced Jacobian" ModelWorkspace(model, o; formulation=:jacobian, reduction=:project)
+        end
+        @test_throws "storage = :sparse" optimize!(deepcopy(model); formulation=:jacobian, reduction=:project, storage=:sparse)
+        @test_throws "residual rows" optimize!(underdetermined(); formulation=:jacobian, reduction=:project)
         @test_throws "plain Jacobian" flat_optimvars_nls(model; reduction=:project)
         @test_throws ":blocksparse" optimvars(model; reduction=:project, storage=:blocksparse)
         @test_throws "residual rows" optimvars(underdetermined(); reduction=:project)

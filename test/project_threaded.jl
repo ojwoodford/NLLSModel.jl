@@ -38,4 +38,17 @@ fixture("eliminablesizes")
         @test g ≈ g1 rtol=1e-10
         @test H ≈ H1 rtol=1e-12
     end
+    # The Jacobian path: the threads' triangular factors joined give the least-squares problem of one thread
+    @testset "Jacobian path, as at one thread" begin
+        model = sizedmodel(3; nlms=2000)
+        one, many = projectjacobian(deepcopy(model)), projectjacobian(deepcopy(model); numthreads=static(nt))
+        @test length(many.f.systems) == nt
+        J1, J = one.obj.J, many.obj.J
+        r1, r = zeros(size(J, 1)), zeros(size(J, 1))
+        c1, c = one.f(r1, J1, one.x0), many.f(r, J, many.x0)
+        @test c ≈ c1 rtol=1e-12
+        @test J' * J ≈ J1' * J1 rtol=1e-12
+        @test J' * r ≈ J1' * r1 rtol=1e-10
+        @test norm(r) ≈ norm(r1) rtol=1e-12
+    end
 end

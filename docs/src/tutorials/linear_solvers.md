@@ -74,10 +74,17 @@ variables; `:eliminate` stores every eliminated variable's blocks.
 optimize!(problem, options; reduction = :project)
 ```
 
+With `formulation = :jacobian` each eliminated variable's rows of the Jacobian are reduced by QR as soon as they are
+assembled, and the rows left are folded into a running triangular factor of the reduced Jacobian. The optimizer is handed
+that factor: the same least-squares problem, with no normal equations formed. The memory is again independent of the number
+of eliminated variables: a few matrices of the reduced system's size per thread, and the rows of one eliminated variable.
+It takes `linsolver = :auto`, `:qr` or `:lsmr`. The folding calls LAPACK from each thread, so with several Julia threads set
+`BLAS.set_num_threads(1)`.
+
 Its costs: a re-solve of every eliminated variable at each trial point, so an iteration costs more than under
 `:eliminate`; in return it can take fewer iterations when the eliminated variables are far from their optimum, and on a
 problem linear in the eliminated variables its iterates do not depend on their starting values. It needs
-`SecondOrderOptimization` loaded, the Hessian path (`formulation = :hessian`), more than one unfixed variable, eliminated
+`SecondOrderOptimization` loaded, more than one unfixed variable, eliminated
 variables each with at least as many residual rows as dimensions, and the dense reduced system (`storage = :auto` or
 `:dense`); otherwise it is an `ArgumentError`, raised before any work. `:auto` never chooses it.
 
