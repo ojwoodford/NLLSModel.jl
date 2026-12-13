@@ -42,6 +42,10 @@ the system that is left (the reduced system, after elimination).
 - `reduction = :auto` (default) eliminates when the model has eliminable variables and the structure fits (each eliminable
   variable coupled only to retained variables; a variable of any size BlockLinearSystems takes as a block), and falls back to no elimination otherwise.
   `:eliminate` eliminates or throws an `ArgumentError`. `:none` never eliminates. Other values are an `ArgumentError`.
+- `eliminate = nothing` (default) leaves the choice of variables to the `iseliminable` trait. Give it a variable type, a
+  Boolean mask, an index or a list of indices to choose the eliminated variables for this call instead, for example
+  `optimize!(model, options; eliminate = Point3D)` for a type whose trait is not set, or to eliminate different
+  variables of one model in different calls. The same selection is used by `reduction = :project`.
 - `storage = :auto` (default) stores the reduced system dense or sparse from the predicted fill of its Cholesky factor;
   `:dense` and `:sparse` force it. With nothing eliminated it chooses the storage of the Hessian itself in the same way:
   `:auto` decides from its block sparsity, `:dense` and `:sparse` force it.

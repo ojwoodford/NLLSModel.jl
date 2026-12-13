@@ -182,11 +182,11 @@ nresiduals(problem::Model) = Int(countcosts(resnum, problem.costs))
 
 # The partition for elimination, or `nothing`: the one rule of the Hessian and the Jacobian path. `:none` never eliminates;
 # `:auto` eliminates when the model has eliminable variables and the structure fits; `:eliminate` eliminates or throws.
-function schur_partition(problem::Model, unfixed::AbstractVector, reduction::Symbol)
+function schur_partition(problem::Model, unfixed::AbstractVector, reduction::Symbol, elim=nothing)
     reduction === :none && return nothing
-    has_elims = any(v -> dynamic(OptimizationVariableInterface.iseliminable(typeof(v))), problem.variables)
+    has_elims = any(i -> iseliminated(problem, elim, i), eachindex(problem.variables))
     (reduction === :eliminate || has_elims) || return nothing
-    return partition_schur_problem(problem, unfixed, reduction === :eliminate)
+    return partition_schur_problem(problem, unfixed, reduction === :eliminate, elim)
 end
 
 # The row blocks of a description held as one flat vector of block numbers and a pointer vector: row block `k` is a view,
@@ -199,9 +199,10 @@ Base.size(r::FlatRowBlocks) = (length(r.ptr) - 1,)
 Base.@propagate_inbounds Base.getindex(r::FlatRowBlocks, k::Int) = view(r.flat, r.ptr[k]:r.ptr[k + 1] - 1)
 
 """
-    partition_schur_problem(problem::Model, unfixed::AbstractVector, explicit::Bool=false)
+    partition_schur_problem(problem::Model, unfixed::AbstractVector, explicit::Bool=false, elim=nothing)
 
-Decide whether the problem is eliminated, and which variables: the unfixed eliminable ones (`iseliminable`). Returns the
+Decide whether the problem is eliminated, and which variables: the unfixed ones in the mask `elim` (the `eliminate`
+keyword), or with `elim = nothing` the unfixed eliminable ones (`iseliminable`). Returns the
 description BlockLinearSystems lays the elimination out from, in the order of `findall(unfixed)`:
 `(unfixed_raw, blocksizes, eliminated, rowblocks)`, with one row block per cost (in `eachcost` order) listing the cost's
 unfixed variables by their position in `unfixed_raw`. Returns `nothing` if the problem does not have both retained and
@@ -210,14 +211,14 @@ eliminable variables, or if a cost connects two eliminable variables. With `expl
 ones, may have any number of dimensions that BlockLinearSystems takes as a block; it checks the sizes, and its
 `ArgumentError` names the block.
 """
-function partition_schur_problem(problem::Model, unfixed::AbstractVector, explicit::Bool=false)
+function partition_schur_problem(problem::Model, unfixed::AbstractVector, explicit::Bool=false, elim=nothing)
     unfixed_raw = findall(unfixed)
     nblocks = length(unfixed_raw)
     nblocks > 1 || return nothing
     # Only throw if elimination was explicitly requested; otherwise the caller falls back to no elimination
 
-    # 1. Identify eliminable variables using iseliminable trait
-    is_elim = [dynamic(OptimizationVariableInterface.iseliminable(typeof(problem.variables[i]))) for i in unfixed_raw]
+    # 1. Identify the eliminated variables: the `eliminate` keyword's (`elim`), or else the iseliminable trait's
+    is_elim = [iseliminated(problem, elim, i) for i in unfixed_raw]
     nelim = count(is_elim)
     nret = nblocks - nelim
 

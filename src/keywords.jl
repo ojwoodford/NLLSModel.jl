@@ -17,6 +17,9 @@ function check_plain_reduction(reduction::Symbol, name)
     reduction in (:eliminate, :project) && throw(ArgumentError("$name hands a plain Jacobian to external solvers, which cannot eliminate variables: reduction = $(repr(reduction)) is not supported; use :auto or :none (neither eliminates here)."))
     return :none
 end
+# Nor do they take `eliminate`: a selection is refused up front
+check_plain_eliminate(eliminate, name) = isnothing(eliminate) ||
+    throw(ArgumentError("$name hands a plain Jacobian to external solvers, which cannot eliminate variables: eliminate is not supported; leave it as nothing."))
 # A single unfixed variable is never eliminated: `:eliminate` is refused for it up front, on both paths (rules.md 3)
 function check_single_reduction(reduction::Symbol)
     reduction in (:eliminate, :project) && throw(ArgumentError("reduction = $(repr(reduction)) needs more than one unfixed variable; use :auto or :none."))
@@ -107,6 +110,13 @@ The same for [`optimvars`](@ref), [`optimvars_nls`](@ref), [`flat_optimvars_nls`
   and `optimvars_nls` refuse it with an `ArgumentError`. With `formulation = :jacobian` each eliminated variable's rows of
   the Jacobian are reduced by QR and folded into a running triangular factor of the reduced Jacobian, which is what the
   optimizer is handed; no normal equations are formed, and the memory is as above.
+- `eliminate = nothing`: which variables are eliminated when the model is reduced (`reduction` other than `:none`), in
+  place of the `iseliminable` trait: a variable index, a variable type, a Boolean mask or a list of indices, as for
+  `unfixed`. `nothing` leaves the choice to the trait. It selects the same variables for `:auto`, `:eliminate` and
+  `:project`, so one model can be reduced over different variables in different calls without declaring a type
+  eliminable everywhere it is used. Only unfixed variables are eliminated. The wrappers that hand a plain system to
+  external solvers (`flat_optimvars_nls`, `NLPLSModel`, `NLLSNLSModel`) never eliminate: there anything but `nothing` is
+  an `ArgumentError`.
 - `storage = :auto`: storage of the matrix the solver receives: the Hessian, the reduced system under elimination (on
   either path), or the Jacobian. `:auto` chooses from the structure (the sparsity of the Hessian, the predicted fill of the reduced
   system's Cholesky factor, or the fill of the Jacobian); `:dense` and `:sparse` force the choice. On the Jacobian path the
