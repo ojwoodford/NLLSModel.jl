@@ -59,7 +59,8 @@ function begin_eliminated!(sys::ImmediateSchurSystem{T}, e::Int) where T
     return sys
 end
 
-# The current eliminated block reduced into S and g_S; false if its Hessian block is not positive definite
+# The current eliminated block reduced into S and g_S; false if its Hessian block is indefinite (a singular, positive
+# semi-definite one is inverted by its pseudo-inverse in BlockLinearSystems)
 function reduce_eliminated!(sys::ImmediateSchurSystem)
     d = sys.d
     d == 0 && return false # no cost: undetermined

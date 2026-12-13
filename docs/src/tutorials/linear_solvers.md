@@ -74,6 +74,11 @@ they are assembled, so no block is kept per eliminated variable. The memory of t
 system (one per thread when it is threaded) and one eliminated variable's blocks, whatever the number of eliminated
 variables; `:eliminate` stores every eliminated variable's blocks.
 
+An eliminated variable's Hessian block may be singular at a re-solved point: a variable that the residuals there determine
+only in some directions (a distant point seen with little parallax, say). It is then inverted by its pseudo-inverse,
+which gives the reduced system in the limit of zero damping on that block. Only a block with negative curvature (from a
+robust kernel's second-derivative term) cannot be reduced: that is an `ArgumentError`, which suggests `:eliminate`.
+
 ```julia
 optimize!(problem, options; reduction = :project)
 ```
@@ -83,7 +88,8 @@ assembled, and the rows left are folded into a running triangular factor of the 
 that factor: the same least-squares problem, with no normal equations formed. The memory is again independent of the number
 of eliminated variables: a few matrices of the reduced system's size per thread, and the rows of one eliminated variable.
 It takes `linsolver = :auto`, `:qr` or `:lsmr`. The folding calls LAPACK from each thread, so with several Julia threads set
-`BLAS.set_num_threads(1)`.
+`BLAS.set_num_threads(1)`. Unlike the Hessian path, it has no fallback for an eliminated variable whose Jacobian is rank
+deficient at a re-solved point: that is an `ArgumentError`.
 
 Its costs: a re-solve of every eliminated variable at each trial point, so an iteration costs more than under
 `:eliminate`; in return it can take fewer iterations when the eliminated variables are far from their optimum, and on a

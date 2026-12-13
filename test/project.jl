@@ -47,6 +47,39 @@ fixture("jacobiancombinations")
         @test g ≈ gf[r] - Hf[r, e] * (Hf[e, e] \ gf[e]) rtol=1e-6 atol=1e-10
     end
 
+    # A singular eliminated block (improvements.md item 42): with the two rates equal the two exponentials are the same
+    # function, so each amplitude pair is determined only in its sum, and its Hessian block has rank 1 at every point. The
+    # Hessian path reduces it by the pseudo-inverse (the Schur complement in the limit of zero damping on the block); the
+    # Jacobian path's QR elimination refuses it
+    @testset "a singular eliminated block" begin
+        model = expproblem(5)
+        model.variables[1] = SVector(1.0, 1.0)
+        f, fdf!, x0, H = optimvars(model; reduction=:project, numthreads=static(1))
+        g = zeros(2)
+        c = fdf!(g, H, x0)
+        @test isfinite(c) && all(isfinite, H) && all(isfinite, g)
+        full = deepcopy(model)
+        _, fdfn!, _, _ = optimvars(full; reduction=:none, numthreads=static(1))
+        n = 2 + 2 * 5
+        gf, Hf = zeros(n), zeros(n, n)
+        fdfn!(gf, Hf, model.variables) # the model holds the re-solved point
+        Hf = Symmetric(Hf, :U)
+        r, e = 1:2, 3:n
+        @test rank(Hf[e, e]) == 5
+        Ep = pinv(Hf[e, e]; rtol=1e-10)
+        @test H ≈ Hf[r, r] - Hf[r, e] * Ep * Hf[e, r] rtol=1e-8
+        @test g ≈ gf[r] - Hf[r, e] * Ep * gf[e] rtol=1e-6 atol=1e-10
+        # An optimization from there runs, where it threw before. The problem is symmetric in the two rates, so from equal
+        # rates the iterates keep them equal (every step's block is singular) and converge to the best fit of one
+        # exponential, a saddle of the whole problem
+        o = OptimizationOptions(iterator=:levenbergmarquardt, maxiters=100)
+        mp = deepcopy(model)
+        rp = optimize!(mp, o; reduction=:project, numthreads=static(1))
+        @test isconverged(rp) && rp.bestcost < rp.startcost
+        @test mp.variables[1][1] ≈ mp.variables[1][2] rtol=1e-4
+        @test_throws "Jacobian is rank deficient" optimize!(deepcopy(model), o; formulation=:jacobian, reduction=:project, numthreads=static(1))
+    end
+
     # Immediate reduction (item 10 P-B): each eliminated variable reduced into the reduced system as soon as its costs are
     # assembled, against the dense formula, on a model with costs of retained variables only (a prior, links) and
     # eliminated blocks of 1 and of 3 dimensions, each seen by two retained ones

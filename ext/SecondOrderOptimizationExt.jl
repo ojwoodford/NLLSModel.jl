@@ -438,10 +438,16 @@ function (p::ProjectedProblem)(g, H, x)
     iscurrent(p, x) || resolve!(p, x)
     writepoint!(p)
     c = NLLSModel.immediate_linearize!(p.systems, p.plan, p.model.variables, p.model.costs, p.eranges)
-    isnan(c) && throw(ArgumentError("reduction = :project: an eliminated variable's Hessian block is singular at the re-solved point, so the problem in the retained variables has no Hessian there; use reduction = :eliminate."))
+    isnan(c) && throw(ArgumentError("reduction = :project: $(projectfailure(p.systems)) at the re-solved point, so the problem in the retained variables has no Hessian there; use reduction = :eliminate."))
     NLLSModel.immediate_output!(g, H, p.systems[1])
     return c
 end
+
+# Why an eliminated block cannot be reduced. On the Hessian path a singular, positive semi-definite block is inverted by its
+# pseudo-inverse (BlockLinearSystems' fallback, improvements.md item 42), so only an indefinite one fails: one with
+# negative curvature, from a kernel's second-derivative term. The QR elimination of the Jacobian path has no such fallback.
+projectfailure(::Vector{<:NLLSModel.ImmediateSchurSystem}) = "an eliminated variable's Hessian block is indefinite"
+projectfailure(::Vector{<:NLLSModel.ImmediateQRSystem}) = "an eliminated variable's Jacobian is rank deficient"
 
 # After an accepted step (the optimizer calls its callback once per iteration, at the point it moves to): the working set
 # becomes the base set, and the model holds the point, for a caller's callback that reads it
