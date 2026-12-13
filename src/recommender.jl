@@ -537,8 +537,7 @@ function linsolver_reason(rec::OptimizationRecommendation)
     rule === :L_nonresidual && return "LDLᵀ: some costs are not residuals, so the Hessian can be indefinite."
     rule === :L_sparse && return rec.linsolver === :cholesky ? "Cholesky (CHOLMOD) of the sparse Hessian: all costs are residuals." :
         "LDLᵀ: CHOLMOD does not factorize this element type in this SparseArrays."
-    rule === :L_schur && return "Cholesky of the reduced system (falling back to Bunch-Kaufman), which linsolver = :auto " *
-        "uses for the Schur complement."
+    rule === :L_schur && return "Cholesky of the reduced system, which linsolver = :auto uses for the Schur complement."
     return "Cholesky, which linsolver = :auto uses for a $(rule === :L_static ? "static" : "dense") Hessian."
 end
 

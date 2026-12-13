@@ -255,7 +255,11 @@ fixture("recommender")
             linsolver = NLLSModel.rule_linsolver(true, spec.kind)[1]
             s1, x1 = hessianstep(model, linsolver)
             s2, x2 = hessianstep(model, :auto)
-            @test s1 == s2 == DampedLinearSolve.Success
+            @test s1 == s2
+            # The gauge freedom's undamped reduced system is singular: before BlockLinearSystems 0.3.9 a failed Cholesky
+            # fell back to Bunch-Kaufman, which rounding lets succeed; from 0.3.9 it is NotPositiveDefinite
+            spec.name == "bundle adjustment, a gauge freedom" && s1 == DampedLinearSolve.NotPositiveDefinite && continue
+            @test s1 == DampedLinearSolve.Success
             # A sparse Hessian's :auto is LDLᵀ before DampedLinearSolve 0.2.1 and CHOLMOD from it; rule L picks CHOLMOD. The
             # two agree to rounding where the Hessian is well conditioned; the ill-conditioned one (sent to the Jacobian
             # formulation) only has to solve
