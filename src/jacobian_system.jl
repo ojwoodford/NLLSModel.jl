@@ -117,9 +117,9 @@ end
 # Elimination on the Jacobian path: the partition of the Hessian path (`schur_partition`), provided every eliminated variable is
 # in a cost (QR cannot eliminate a block of the Jacobian with no rows). A single unfixed variable is never partitioned,
 # as on the Hessian path.
-function jacobian_schur_partition(problem::Model, unfixed, reduction::Symbol)
+function jacobian_schur_partition(problem::Model, unfixed, reduction::Symbol, elim=nothing)
     (unfixed isa Integer || count(unfixed) == 1) && (check_single_reduction(reduction); return nothing)
-    partition = schur_partition(problem, unfixed, reduction)
+    partition = schur_partition(problem, unfixed, reduction, elim)
     isnothing(partition) && return nothing
     incost = falses(length(problem.variables))
     eachcost(problem.costs) do c, k
@@ -978,7 +978,7 @@ function (resjac!::NLSResJac)(r::AbstractVector{Float64}, J, vars; prezeroed::Bo
 end
 
 """
-    optimvars_nls(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, storage=:auto, max_dense_bytes=$MAX_DENSE_BYTES, min_work=$MIN_WORK_PER_THREAD_JACOBIAN, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64)
+    optimvars_nls(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, eliminate=nothing, storage=:auto, max_dense_bytes=$MAX_DENSE_BYTES, min_work=$MIN_WORK_PER_THREAD_JACOBIAN, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64)
 
 Constructs the residual and Jacobian callable structs `(f, res!, resjac!, x0, J_proto)` for `problem`.
 
@@ -1019,15 +1019,15 @@ $JACOBIAN_FORMULATION_DOC
 
 $KEYWORDS_DOC"""
 optimvars_nls(problem::Model; unfixed = nothing, numthreads = StaticInt(Threads.nthreads()), reduction::Symbol = :auto,
-        storage::Symbol = :auto, max_dense_bytes::Integer = MAX_DENSE_BYTES, min_work::Integer = MIN_WORK_PER_THREAD_JACOBIAN,
-        min_work_cost::Integer = MIN_WORK_PER_THREAD_COST, precision::Type = Float64) =
-    withoptimvars_nls(tuple, problem; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, precision)
+        eliminate = nothing, storage::Symbol = :auto, max_dense_bytes::Integer = MAX_DENSE_BYTES,
+        min_work::Integer = MIN_WORK_PER_THREAD_JACOBIAN, min_work_cost::Integer = MIN_WORK_PER_THREAD_COST, precision::Type = Float64) =
+    withoptimvars_nls(tuple, problem; unfixed, numthreads, reduction, eliminate, storage, max_dense_bytes, min_work, min_work_cost, precision)
 
 # `optimvars_nls`, its results handed to `k`: returns `k(f, res!, resjac!, x0, J_proto)`, called where the functors are
 # built, specialized on their types (as `withoptimvars` on the Hessian path). The layout is built in a branch for each
 # kind of partition, and the variables are chosen in a branch for each kind of index, so that every call below is inferred.
 function withoptimvars_nls(k, problem::Model; unfixed = nothing, numthreads = StaticInt(Threads.nthreads()),
-        reduction::Symbol = :auto, storage::Symbol = :auto, max_dense_bytes::Integer = MAX_DENSE_BYTES,
+        reduction::Symbol = :auto, eliminate = nothing, storage::Symbol = :auto, max_dense_bytes::Integer = MAX_DENSE_BYTES,
         min_work::Integer = MIN_WORK_PER_THREAD_JACOBIAN, min_work_cost::Integer = MIN_WORK_PER_THREAD_COST,
         precision::Type = Float64)
     check_reduction(reduction)
@@ -1038,11 +1038,11 @@ function withoptimvars_nls(k, problem::Model; unfixed = nothing, numthreads = St
     T = check_precision(precision)
     check_jacobian_costs(problem)
     return optimvars_nls_dispatch(k, problem, convertunfixed(unfixed, problem), static(numthreads), reduction, storage,
-        Int(max_dense_bytes), Int(min_work), min_work_cost, T)
+        Int(max_dense_bytes), Int(min_work), min_work_cost, T; elim = converteliminate(eliminate, problem))
 end
 function optimvars_nls_dispatch(k, problem::Model, conv_unfixed, numthreads::StaticInt, reduction::Symbol, storage::Symbol,
-        max_dense_bytes::Int, min_work::Int, min_work_cost::Integer, ::Type{T}) where T
-    partition = jacobian_schur_partition(problem, conv_unfixed, reduction)
+        max_dense_bytes::Int, min_work::Int, min_work_cost::Integer, ::Type{T}; elim = nothing) where T
+    partition = jacobian_schur_partition(problem, conv_unfixed, reduction, elim)
     nchunks = Int(dynamic(numthreads))
     if isnothing(partition)
         layout, J_proto = build_jacobian_layout(problem, conv_unfixed, storage, max_dense_bytes, nothing, nchunks, T)
@@ -1080,7 +1080,7 @@ function nls_functors(k, problem::Model, unfixed_inds, layout, J_proto, numthrea
 end
 
 """
-    flat_optimvars_nls(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, storage=:auto, max_dense_bytes=$MAX_DENSE_BYTES, min_work=$MIN_WORK_PER_THREAD_JACOBIAN, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64)
+    flat_optimvars_nls(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, eliminate=nothing, storage=:auto, max_dense_bytes=$MAX_DENSE_BYTES, min_work=$MIN_WORK_PER_THREAD_JACOBIAN, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64)
 
 Constructs a flat Euclidean vector wrapper around `optimvars_nls`.
 Returns a NamedTuple `(; f, res!, resjac!, jac!, x0, J_proto, layout, status)`. Its Jacobian is a plain matrix, for
@@ -1096,6 +1096,7 @@ function flat_optimvars_nls(
     unfixed = nothing,
     numthreads = StaticInt(Threads.nthreads()),
     reduction::Symbol = :auto,
+    eliminate = nothing,
     storage::Symbol = :auto,
     max_dense_bytes::Integer = MAX_DENSE_BYTES,
     min_work::Integer = MIN_WORK_PER_THREAD_JACOBIAN,
@@ -1103,6 +1104,7 @@ function flat_optimvars_nls(
     precision::Type = Float64,
 )
     reduction = check_plain_reduction(reduction, "flat_optimvars_nls")
+    check_plain_eliminate(eliminate, "flat_optimvars_nls")
     check_plain_precision(precision, "flat_optimvars_nls")
     check_no_blocksparse(storage, "flat_optimvars_nls")
     conv_unfixed = convertunfixed(unfixed, problem)
@@ -1176,7 +1178,7 @@ function throw_nonlinear(name, problem)
 end
 
 """
-    nls_callbacks(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, storage=:auto, max_dense_bytes=$MAX_DENSE_BYTES, min_work=$MIN_WORK_PER_THREAD_JACOBIAN, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64)
+    nls_callbacks(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, eliminate=nothing, storage=:auto, max_dense_bytes=$MAX_DENSE_BYTES, min_work=$MIN_WORK_PER_THREAD_JACOBIAN, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64)
 
 Lightweight callback helper for `LeastSquaresOptim.jl`.
 Accepts any non-adaptive `AbstractResidual` problem in which every cost has a linear kernel (`NoRobust`, or `Scaled` with a finite non-negative height).
@@ -1188,6 +1190,7 @@ function nls_callbacks(
     unfixed = nothing,
     numthreads = StaticInt(Threads.nthreads()),
     reduction::Symbol = :auto,
+    eliminate = nothing,
     storage::Symbol = :auto,
     max_dense_bytes::Integer = MAX_DENSE_BYTES,
     min_work::Integer = MIN_WORK_PER_THREAD_JACOBIAN,
@@ -1195,6 +1198,7 @@ function nls_callbacks(
     precision::Type = Float64,
 )
     check_plain_reduction(reduction, "nls_callbacks")
+    check_plain_eliminate(eliminate, "nls_callbacks")
     check_plain_precision(precision, "nls_callbacks")
     check_no_blocksparse(storage, "nls_callbacks")
     flat = flat_optimvars_nls(

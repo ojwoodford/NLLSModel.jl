@@ -185,10 +185,10 @@ end
 immediate_output!(r, J, sys::ImmediateQRSystem) = (BlockLinearSystems.reduced_factor!(J, r, sys.ws); nothing)
 
 # `projectoptimvars` for the Jacobian path: calls `k(p, p, x0, J)`, `J` a zero prototype of nr + 1 rows
-function withprojectnls(k, problem::Model; unfixed, numthreads, reduction::Symbol, storage::Symbol, max_dense_bytes::Integer,
-        min_work::Integer, min_work_cost::Integer, precision::Type, projectoptions=nothing)
+function withprojectnls(k, problem::Model; unfixed, numthreads, reduction::Symbol, eliminate=nothing, storage::Symbol,
+        max_dense_bytes::Integer, min_work::Integer, min_work_cost::Integer, precision::Type, projectoptions=nothing)
     T = check_precision(precision)
     check_jacobian_costs(problem)
     return projectoptimvars(k, problem, convertunfixed(unfixed, problem), static(numthreads), storage, Int(max_dense_bytes),
-        min_work, min_work_cost, T, projectoptions, static(:jacobian))
+        min_work, min_work_cost, T, projectoptions, static(:jacobian); elim = converteliminate(eliminate, problem))
 end

@@ -139,7 +139,7 @@ end
 
 # The keywords a setup is keyed on, with the numbers as Ints (a StaticInt and an Int of the same value are one key)
 keykeywords(formulation::Symbol, k::NamedTuple) = (; formulation, k.unfixed, numthreads = Int(dynamic(k.numthreads)), k.reduction,
-    k.storage, max_dense_bytes = Int(k.max_dense_bytes), min_work = Int(k.min_work), min_work_cost = Int(k.min_work_cost), k.precision)
+    k.eliminate, k.storage, max_dense_bytes = Int(k.max_dense_bytes), min_work = Int(k.min_work), min_work_cost = Int(k.min_work_cost), k.precision)
 
 newsetup(model::Model, formulation::Symbol, keywords::NamedTuple) =
     formulation === :jacobian ? jacobiansetup(model, keywords) : hessiansetup(model, keywords)
@@ -170,7 +170,7 @@ function storesetup!(ws::ModelWorkspace{K, S}, key, setup) where {K, S}
 end
 
 """
-    optimize!(model::Model, options = OptimizationOptions(); formulation=:hessian, callback=nullcallback, workspace=nothing, unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, storage=:auto, max_dense_bytes=$MAX_DENSE_BYTES, min_work, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64) -> OptimizationResult
+    optimize!(model::Model, options = OptimizationOptions(); formulation=:hessian, callback=nullcallback, workspace=nothing, unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, eliminate=nothing, storage=:auto, max_dense_bytes=$MAX_DENSE_BYTES, min_work, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64) -> OptimizationResult
 
 Solve `model` and write the solution back into `model.variables`. This is the normal way to solve a `Model`; it is defined when
 `SecondOrderOptimization` is loaded (`using SecondOrderOptimization`).
@@ -210,8 +210,8 @@ formulation's ($MIN_WORK_PER_THREAD_HESSIAN for `:hessian`, $MIN_WORK_PER_THREAD
 $KEYWORDS_DOC"""
 function SecondOrderOptimization.optimize!(model::Model, options::OptimizationOptions=OptimizationOptions();
         formulation::Symbol=:hessian, callback::CB=nullcallback, workspace=nothing,
-        unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction::Symbol=:auto, storage::Symbol=:auto,
-        max_dense_bytes::Integer=MAX_DENSE_BYTES,
+        unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction::Symbol=:auto, eliminate=nothing,
+        storage::Symbol=:auto, max_dense_bytes::Integer=MAX_DENSE_BYTES,
         min_work::Integer=(formulation === :jacobian ? MIN_WORK_PER_THREAD_JACOBIAN : MIN_WORK_PER_THREAD_HESSIAN),
         min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64) where CB
     # `callback` is a type parameter, and `precision` (Float64 or Float32 once checked) a `DataType` in `keywords`, which
@@ -219,7 +219,7 @@ function SecondOrderOptimization.optimize!(model::Model, options::OptimizationOp
     # on, and the setup built below is inferred only when the types of both are known
     checkkeywords(formulation, reduction, storage, precision)
     checkprojectsolver(formulation, reduction, options)
-    keywords = (; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, precision = precision::DataType)
+    keywords = (; unfixed, numthreads, reduction, eliminate, storage, max_dense_bytes, min_work, min_work_cost, precision = precision::DataType)
     reduction === :project && (keywords = (; keywords..., projectoptions = options)) # the re-solves' options (item 10, D11)
     workspace isa ModelWorkspace && return optimize_cached!(model, options, formulation, keywords, callback, workspace)
     run = RunSetup(model, options, callback, workspace)
@@ -244,12 +244,12 @@ NLLSModel.ModelWorkspace() = ModelWorkspace{Any, Any, OptimizationWorkspace{Any,
 
 function NLLSModel.ModelWorkspace(model::Model, options::OptimizationOptions=OptimizationOptions();
         formulation::Symbol=:hessian, unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction::Symbol=:auto,
-        storage::Symbol=:auto, max_dense_bytes::Integer=MAX_DENSE_BYTES,
+        eliminate=nothing, storage::Symbol=:auto, max_dense_bytes::Integer=MAX_DENSE_BYTES,
         min_work::Integer=(formulation === :jacobian ? MIN_WORK_PER_THREAD_JACOBIAN : MIN_WORK_PER_THREAD_HESSIAN),
         min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64)
     checkkeywords(formulation, reduction, storage, precision)
     checkprojectsolver(formulation, reduction, options)
-    keywords = (; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, precision)
+    keywords = (; unfixed, numthreads, reduction, eliminate, storage, max_dense_bytes, min_work, min_work_cost, precision)
     reduction === :project && (keywords = (; keywords..., projectoptions = options))
     return typedworkspace(model, newsetup(model, formulation, keywords), options, NLLSModel.setupkey(model, keykeywords(formulation, keywords)))
 end
@@ -358,8 +358,8 @@ copyvar(x) = ismutablevar(x) ? copy(x) : x
 copyvars(v::AbstractVector) = (w = similar(v); for i in eachindex(v); w[i] = copyvar(v[i]); end; w)
 
 function NLLSModel.projectsetup(k, model::Model, unfixed, numthreads::StaticInt, max_dense_bytes::Int, min_work::Integer,
-        min_work_cost::Integer, ::Type{T}, projectoptions, formulation::StaticSymbol{FM}) where {T, FM}
-    partition = NLLSModel.partition_schur_problem(model, unfixed, true)
+        min_work_cost::Integer, ::Type{T}, projectoptions, formulation::StaticSymbol{FM}; elim = nothing) where {T, FM}
+    partition = NLLSModel.partition_schur_problem(model, unfixed, true, elim)
     # The block order of :eliminate's Schur layout (BlockLinearSystems' `blockorder`), so that both see the retained
     # variables in the same order
     structure = NLLSModel.BlockLinearSystems.SchurStructure(partition.blocksizes, partition.rowblocks;

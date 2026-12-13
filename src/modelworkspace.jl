@@ -43,7 +43,8 @@ end
 # The key of a setup: the model and its variable vector (the setup holds both), the structure's hash, and the keywords
 # that the setup was built with. `unfixed` is copied when it is an array, so a change to the caller's array is seen.
 setupkey(model::Model, keywords::NamedTuple) = (model, model.variables, structurehash(model), keycopy(keywords))
-keycopy(keywords::NamedTuple) = merge(keywords, (unfixed = keywordcopy(keywords.unfixed),))
+keycopy(keywords::NamedTuple) = merge(keywords, (unfixed = keywordcopy(keywords.unfixed),),
+    haskey(keywords, :eliminate) ? (eliminate = keywordcopy(keywords.eliminate),) : (;))
 keywordcopy(x) = x
 keywordcopy(x::AbstractArray) = copy(x)
 

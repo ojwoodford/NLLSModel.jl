@@ -9,6 +9,19 @@ function convertunfixed(unfixed::AbstractVector{<:Integer}, problem)
     return mask
 end
 
+# Conversion for eliminate: `nothing` (the `iseliminable` trait decides) or a mask over the model's variables
+converteliminate(::Nothing, problem) = nothing
+function converteliminate(eliminate, problem)
+    eliminate isa AbstractVector{Bool} && length(eliminate) != length(problem.variables) &&
+        throw(ArgumentError("eliminate: a Boolean mask must have one entry per variable ($(length(problem.variables))), but has $(length(eliminate))."))
+    mask = convertunfixed(eliminate, problem)
+    mask isa Integer || return mask
+    return convertunfixed([mask], problem)
+end
+# Whether variable `i` is eliminated when the problem is reduced
+iseliminated(problem, ::Nothing, i) = dynamic(OptimizationVariableInterface.iseliminable(typeof(problem.variables[i])))
+iseliminated(problem, elim::AbstractVector{Bool}, i) = elim[i]
+
 # Single-variable objective and gradient/Hessian functors
 struct SingleVarCostFunc{P, U}
     problem::P
@@ -248,25 +261,26 @@ function reduced_storage(structure::SchurStructure, storage::Symbol, max_dense_b
     return false, pattern, nothing
 end
 
-optimvars(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction::Symbol=:auto, storage::Symbol=:auto,
-        max_dense_bytes::Integer=MAX_DENSE_BYTES, min_work::Integer=MIN_WORK_PER_THREAD_HESSIAN,
+optimvars(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction::Symbol=:auto, eliminate=nothing,
+        storage::Symbol=:auto, max_dense_bytes::Integer=MAX_DENSE_BYTES, min_work::Integer=MIN_WORK_PER_THREAD_HESSIAN,
         min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64) =
-    withoptimvars(tuple, problem; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, precision)
+    withoptimvars(tuple, problem; unfixed, numthreads, reduction, eliminate, storage, max_dense_bytes, min_work, min_work_cost, precision)
 
 # `optimvars`, its results handed to `k`: returns `k(f, fdf!, x0, H)`. What the functors are depends on the model's values
 # (one variable or several, the storage, the threads), so `optimvars` cannot be inferred; here `k` is called where each
 # is built, specialized on its types, so that a caller that uses them at once (`optimize!`) makes direct calls, not
 # calls dispatched at run time, and allocates no boxes
 function withoptimvars(k, problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction::Symbol=:auto,
-        storage::Symbol=:auto, max_dense_bytes::Integer=MAX_DENSE_BYTES, min_work::Integer=MIN_WORK_PER_THREAD_HESSIAN,
+        eliminate=nothing, storage::Symbol=:auto, max_dense_bytes::Integer=MAX_DENSE_BYTES, min_work::Integer=MIN_WORK_PER_THREAD_HESSIAN,
         min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64, projectoptions=nothing)
     check_reduction(reduction)
     check_storage(storage)
     check_no_blocksparse(storage, "optimvars")
     T = check_precision(precision)
+    elim = converteliminate(eliminate, problem)
     reduction === :project && return projectoptimvars(k, problem, convertunfixed(unfixed, problem), static(numthreads), storage,
-        Int(max_dense_bytes), min_work, min_work_cost, T, projectoptions)
-    return optimvars_dispatch(k, problem, convertunfixed(unfixed, problem), static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T)
+        Int(max_dense_bytes), min_work, min_work_cost, T, projectoptions; elim)
+    return optimvars_dispatch(k, problem, convertunfixed(unfixed, problem), static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T; elim)
 end
 
 # The static rule for one variable's system: static (stack-allocated `StaticArrays`) when the variable's size is static and
@@ -285,7 +299,7 @@ const MAX_STATIC_SYSTEM = 12
 usesstaticsystem(x0) = isstaticsize(nvars(x0))
 isstaticsize(n) = dynamic(is_static(n)) && n <= MAX_STATIC_SYSTEM
 
-function optimvars_dispatch(k, problem::Model, unfixed::Integer, numthreads::StaticInt, reduction::Symbol, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}=Float64) where T
+function optimvars_dispatch(k, problem::Model, unfixed::Integer, numthreads::StaticInt, reduction::Symbol, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}=Float64; elim=nothing) where T
     check_single_reduction(reduction)
     # One variable's system is always dense (or static)
     storage === :sparse && throw(ArgumentError("storage = :sparse is not available for a single unfixed variable: its Hessian is always dense; use :auto or :dense."))
@@ -306,14 +320,14 @@ function optimvars_dispatch(k, problem::Model, unfixed::Integer, numthreads::Sta
     return k(f, fdf!, x0, H)
 end
 
-function optimvars_dispatch(k, problem::Model, unfixed::AbstractVector, numthreads::StaticInt, reduction::Symbol, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}=Float64) where T
+function optimvars_dispatch(k, problem::Model, unfixed::AbstractVector, numthreads::StaticInt, reduction::Symbol, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}=Float64; elim=nothing) where T
     isempty(problem.variables) && throw(ArgumentError("The model has no variables"))
     nblocks = sum(unfixed)
     if nblocks == 1
         return optimvars_dispatch(k, problem, findfirst(unfixed), numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, T)
     end
 
-    partition = schur_partition(problem, unfixed, reduction)
+    partition = schur_partition(problem, unfixed, reduction, elim)
     if !isnothing(partition)
         # BlockLinearSystems lays out the elimination from the description: the block order, the couplings, the pairs of
         # retained variables that share a cost
@@ -397,14 +411,14 @@ end
 # the caller's, from `optimize!`; `nothing` (from `optimvars`) means the default ones.
 function projectsetup end
 function projectoptimvars(k, problem::Model, unfixed, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int,
-        min_work::Integer, min_work_cost::Integer, ::Type{T}, projectoptions, formulation::StaticSymbol=static(:hessian)) where T
+        min_work::Integer, min_work_cost::Integer, ::Type{T}, projectoptions, formulation::StaticSymbol=static(:hessian); elim=nothing) where T
     isempty(problem.variables) && throw(ArgumentError("The model has no variables"))
     (unfixed isa Integer || count(unfixed) == 1) && check_single_reduction(:project)
     storage === :sparse && throw(ArgumentError("reduction = :project builds a dense reduced system: storage = :sparse is not available with it; use :auto or :dense."))
     isempty(methods(projectsetup)) && throw(ArgumentError("reduction = :project re-solves the eliminated variables with SecondOrderOptimization's optimizer: load it first (using SecondOrderOptimization)."))
-    partition = partition_schur_problem(problem, unfixed, true)
+    partition = partition_schur_problem(problem, unfixed, true, elim)
     check_determined(problem, partition)
-    return projectsetup(k, problem, unfixed, numthreads, max_dense_bytes, min_work, min_work_cost, T, projectoptions, formulation)
+    return projectsetup(k, problem, unfixed, numthreads, max_dense_bytes, min_work, min_work_cost, T, projectoptions, formulation; elim)
 end
 
 # Under :project every eliminated variable is solved on its own, so each must be determined by its costs: at least as many

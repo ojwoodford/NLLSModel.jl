@@ -43,11 +43,12 @@ mutable struct NLLSModelNLP{P, F, FDF, X0, H, VarsBuf, BSZ, HIdx, UInd} <: Abstr
 end
 
 function NLLSModel.NLPLSModel(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction::Symbol=:auto,
-        storage::Symbol=:auto, max_dense_bytes::Integer=NLLSModel.MAX_DENSE_BYTES, min_work::Integer=NLLSModel.MIN_WORK_PER_THREAD_HESSIAN,
+        eliminate=nothing, storage::Symbol=:auto, max_dense_bytes::Integer=NLLSModel.MAX_DENSE_BYTES, min_work::Integer=NLLSModel.MIN_WORK_PER_THREAD_HESSIAN,
         min_work_cost::Integer=NLLSModel.MIN_WORK_PER_THREAD_COST, precision::Type=Float64, name="NLPLSModel")
     # Never use the Schur path here: the model works on the full (non-reduced) system
     NLLSModel.check_reduction(reduction)
     NLLSModel.check_plain_precision(precision, "NLPLSModel")
+    NLLSModel.check_plain_eliminate(eliminate, "NLPLSModel")
     NLLSModel.check_no_blocksparse(storage, "NLPLSModel")
     reduction in (:eliminate, :project) && throw(ArgumentError("NLPLSModel works on the full system: reduction = $(repr(reduction)) is not supported; use :auto or :none."))
     conv_unfixed = NLLSModel.convertunfixed(unfixed, problem)
@@ -313,6 +314,7 @@ function NLLSModel.NLLSNLSModel(
     unfixed = nothing,
     numthreads = StaticInt(Threads.nthreads()),
     reduction::Symbol = :auto,
+    eliminate = nothing,
     storage::Symbol = :auto,
     max_dense_bytes::Integer = NLLSModel.MAX_DENSE_BYTES,
     min_work::Integer = NLLSModel.MIN_WORK_PER_THREAD_JACOBIAN,
@@ -321,6 +323,7 @@ function NLLSModel.NLLSNLSModel(
     name::String = "NLLSNLSModel",
 )
     reduction = NLLSModel.check_plain_reduction(reduction, "NLLSNLSModel")
+    NLLSModel.check_plain_eliminate(eliminate, "NLLSNLSModel")
     NLLSModel.check_plain_precision(precision, "NLLSNLSModel")
     NLLSModel.check_no_blocksparse(storage, "NLLSNLSModel")
     flat = flat_optimvars_nls(problem; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost)

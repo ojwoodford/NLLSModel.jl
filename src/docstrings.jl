@@ -294,7 +294,7 @@ addcost!(problem, my_residual)
 addcost!
 
 """
-    optimvars(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, storage=:auto, min_work=$MIN_WORK_PER_THREAD_HESSIAN, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64) -> (f, fdf!, x0, H)
+    optimvars(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, eliminate=nothing, storage=:auto, min_work=$MIN_WORK_PER_THREAD_HESSIAN, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64) -> (f, fdf!, x0, H)
 
 The normal way to solve a `Model` is `optimize!(model, options)` (needs `using SecondOrderOptimization`); `optimvars` is the
 advanced route, for custom outer loops, reusing a workspace, or other solvers.
@@ -532,7 +532,7 @@ computes each entry when it is read; index it, or `collect` it, for a stored cop
 function computecostgradhess end
 
 """
-    NLPLSModel(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, storage=:auto, min_work=$MIN_WORK_PER_THREAD_HESSIAN, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64, name="NLPLSModel")
+    NLPLSModel(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, eliminate=nothing, storage=:auto, min_work=$MIN_WORK_PER_THREAD_HESSIAN, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64, name="NLPLSModel")
 
 Wraps a [`Model`](@ref) as an `NLPModels.AbstractNLPModel` for use with general
 nonlinear programming solvers such as `JSOSolvers`, `Ipopt`, and `Optim`.
@@ -563,7 +563,7 @@ $KEYWORDS_DOC"""
 NLPLSModel
 
 """
-    NLLSNLSModel(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, storage=:auto, max_dense_bytes=$MAX_DENSE_BYTES, min_work=$MIN_WORK_PER_THREAD_JACOBIAN, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64, name="NLLSNLSModel")
+    NLLSNLSModel(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, eliminate=nothing, storage=:auto, max_dense_bytes=$MAX_DENSE_BYTES, min_work=$MIN_WORK_PER_THREAD_JACOBIAN, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64, name="NLLSNLSModel")
 
 Wraps a [`Model`](@ref) as an `NLPModels.AbstractNLSModel{Float64, Vector{Float64}}`, which exposes the residual vector and
 its Jacobian, for nonlinear least-squares solvers that work on them directly, such as `JSOSolvers.trunk` and
@@ -682,7 +682,7 @@ OptimizationRecommendation
 
 """
     ModelWorkspace()
-    ModelWorkspace(model::Model, options = OptimizationOptions(); formulation=:hessian, unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, storage=:auto, max_dense_bytes=$MAX_DENSE_BYTES, min_work, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64)
+    ModelWorkspace(model::Model, options = OptimizationOptions(); formulation=:hessian, unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, eliminate=nothing, storage=:auto, max_dense_bytes=$MAX_DENSE_BYTES, min_work, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64)
 
 A workspace for repeated solves of a model: pass it as `optimize!(model, options; workspace)`. It holds the model's setup
 (what [`optimvars`](@ref) or [`optimvars_nls`](@ref) builds: the linear system's layout, its storage and the functors)
