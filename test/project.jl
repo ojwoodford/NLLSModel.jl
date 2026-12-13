@@ -1,4 +1,4 @@
-using NLLSModel, Test, Static, StaticArrays, Random, LinearAlgebra
+using NLLSModel, Test, Static, StaticArrays, Random, LinearAlgebra, SparseArrays
 using SecondOrderOptimization, OptimizationVariableInterface
 
 include("fixtures/loader.jl")
@@ -47,6 +47,46 @@ fixture("jacobiancombinations")
         @test g ≈ gf[r] - Hf[r, e] * (Hf[e, e] \ gf[e]) rtol=1e-6 atol=1e-10
     end
 
+    # A singular eliminated block (improvements.md item 42): with the two rates equal the two exponentials are the same
+    # function, so each amplitude pair is determined only in its sum, and its Hessian block has rank 1 at every point. The
+    # Hessian path reduces it by the pseudo-inverse (the Schur complement in the limit of zero damping on the block); the
+    # Jacobian path's QR elimination refuses it
+    @testset "a singular eliminated block" begin
+        model = expproblem(5)
+        model.variables[1] = SVector(1.0, 1.0)
+        f, fdf!, x0, H = optimvars(model; reduction=:project, numthreads=static(1))
+        g = zeros(2)
+        c = fdf!(g, H, x0)
+        @test isfinite(c) && all(isfinite, H) && all(isfinite, g)
+        full = deepcopy(model)
+        _, fdfn!, _, _ = optimvars(full; reduction=:none, numthreads=static(1))
+        n = 2 + 2 * 5
+        gf, Hf = zeros(n), zeros(n, n)
+        fdfn!(gf, Hf, model.variables) # the model holds the re-solved point
+        Hf = Symmetric(Hf, :U)
+        r, e = 1:2, 3:n
+        @test rank(Hf[e, e]) == 5
+        Ep = pinv(Hf[e, e]; rtol=1e-10)
+        @test H ≈ Hf[r, r] - Hf[r, e] * Ep * Hf[e, r] rtol=1e-8
+        @test g ≈ gf[r] - Hf[r, e] * Ep * gf[e] rtol=1e-6 atol=1e-10
+        # An optimization from there runs, where it threw before. The problem is symmetric in the two rates, so from equal
+        # rates the iterates keep them equal (every step's block is singular) and converge to the best fit of one
+        # exponential, a saddle of the whole problem
+        o = OptimizationOptions(iterator=:levenbergmarquardt, maxiters=100)
+        mp = deepcopy(model)
+        rp = optimize!(mp, o; reduction=:project, numthreads=static(1))
+        @test isconverged(rp) && rp.bestcost < rp.startcost
+        @test mp.variables[1][1] ≈ mp.variables[1][2] rtol=1e-4
+        # The Jacobian path reduces the singular blocks by their pseudo-inverse too, and runs. Its QR keeps a block whose
+        # rates differ by rounding (it refuses only a block singular to about eps, where the Hessian path's Cholesky
+        # refuses one singular to about √eps), so rounding breaks the symmetry and it goes on to the lower minimum, that
+        # of two exponentials (measured 2026-12-13: 0.000769, that of :eliminate, against 0.001987)
+        mj = deepcopy(model)
+        rj = optimize!(mj, o; formulation=:jacobian, reduction=:project, numthreads=static(1))
+        @test isconverged(rj)
+        @test rj.bestcost <= rp.bestcost
+    end
+
     # Immediate reduction (item 10 P-B): each eliminated variable reduced into the reduced system as soon as its costs are
     # assembled, against the dense formula, on a model with costs of retained variables only (a prior, links) and
     # eliminated blocks of 1 and of 3 dimensions, each seen by two retained ones
@@ -69,12 +109,46 @@ fixture("jacobiancombinations")
         @test H == H'
     end
 
+    # A sparse reduced system (improvements.md item 41): the upper triangle of :eliminate's pattern, handed to the optimizer
+    # with both triangles; the same values as the dense one, to rounding (1 ulp was seen in entries of the diagonal blocks,
+    # where the reduction's runs are shortest; not traced further)
+    @testset "sparse reduced system as dense, eliminated blocks of $N, $T" for N in (1, 3), T in (Float64, Float32)
+        model = sizedmodel(N)
+        # A link from a later pose to an earlier one: a cost whose retained blocks come in the opposite order to the layout
+        addcost!(model, SizedLink(model.variables[2] - model.variables[5], 5, 2))
+        fd, fdfd!, x0, Hd = optimvars(deepcopy(model); reduction=:project, storage=:dense, numthreads=static(1), precision=T)
+        fs, fdfs!, _, Hs = optimvars(deepcopy(model); reduction=:project, storage=:sparse, numthreads=static(1), precision=T)
+        @test Hd isa Matrix{T} && Hs isa SparseMatrixCSC{T, Int}
+        gd, gs = zeros(size(Hd, 1)), zeros(size(Hd, 1))
+        @test fdfd!(gd, Hd, x0) == fdfs!(gs, Hs, x0)
+        @test gs == gd
+        @test Matrix(Hs) ≈ Hd rtol=8eps(T)
+        @test issymmetric(Hs)
+        # Its pattern is that of :eliminate's reduced system: only the pairs of retained variables that share a cost or an
+        # eliminated variable are stored
+        @test nnz(Hs) < length(Hd)
+        # The linearization at the point already solved allocates nothing, as the dense one
+        linallocs(fdf!, g, H, x) = (fdf!(g, H, x); @allocated fdf!(g, H, x))
+        @test linallocs(fdfs!, gs, Hs, x0) == linallocs(fdfd!, gd, Hd, x0) == 0
+    end
+
+    # storage = :auto chooses as under :eliminate: from the predicted fill of the factor, and never dense above max_dense_bytes
+    @testset "storage = :auto, the rule of :eliminate, max_dense_bytes = $bytes" for bytes in (NLLSModel.MAX_DENSE_BYTES, 1024)
+        for model in (sizedmodel(3), expproblem(5))
+            H = optimvars(deepcopy(model); reduction=:project, max_dense_bytes=bytes, numthreads=static(1))[4]
+            He = optimvars(deepcopy(model); reduction=:eliminate, max_dense_bytes=bytes, numthreads=static(1))[4]
+            @test (H isa SparseMatrixCSC) == !(He isa NLLSModel.BlockLinearSystems.SchurBlockHessian{Float64, Matrix{Float64}})
+        end
+        bytes == 1024 && @test optimvars(sizedmodel(3); reduction=:project, max_dense_bytes=bytes, numthreads=static(1))[4] isa SparseMatrixCSC
+        bytes == 1024 && @test_throws "max_dense_bytes" optimvars(sizedmodel(3); reduction=:project, storage=:dense, max_dense_bytes=bytes)
+    end
+
     # The linearization's memory does not grow with the number of eliminated variables (beyond the index of each model
     # variable's block, which every path keeps)
-    @testset "the linearization keeps nothing per eliminated variable" begin
+    @testset "the linearization keeps nothing per eliminated variable, $storage" for storage in (:dense, :sparse)
         lin(f) = Base.summarysize((f.systems, f.plan, f.eranges)) - Base.summarysize(f.plan.blockindices)
-        small = optimvars(sizedmodel(3; nlms=10); reduction=:project, numthreads=static(1))[1]
-        large = optimvars(sizedmodel(3; nlms=1000); reduction=:project, numthreads=static(1))[1]
+        small = optimvars(sizedmodel(3; nlms=10); reduction=:project, storage, numthreads=static(1))[1]
+        large = optimvars(sizedmodel(3; nlms=1000); reduction=:project, storage, numthreads=static(1))[1]
         @test lin(small) == lin(large)
     end
 
@@ -135,7 +209,8 @@ fixture("jacobiancombinations")
         end
         ref = step(reduction=:none, storage=:dense, linsolver=:cholesky)
         @test norm(ref) > 1e-3 # a step to compare
-        for (reduction, storage) in ((:none, :dense), (:none, :sparse), (:eliminate, :dense), (:eliminate, :sparse), (:project, :auto)),
+        for (reduction, storage) in ((:none, :dense), (:none, :sparse), (:eliminate, :dense), (:eliminate, :sparse), (:project, :auto),
+                (:project, :dense), (:project, :sparse)),
                 linsolver in (:auto, :cholesky, :ldl)
             @testset ":hessian, $reduction, $storage, $linsolver" begin
                 @test step(; reduction, storage, linsolver) ≈ ref rtol=1e-8
@@ -216,7 +291,6 @@ fixture("jacobiancombinations")
     @testset "refused where it cannot work" begin
         model = expproblem(3)
         @test_throws "needs more than one unfixed variable" optimvars(model; reduction=:project, unfixed=1)
-        @test_throws "storage = :sparse" optimvars(model; reduction=:project, storage=:sparse)
         @test_throws "Jacobian path" optimvars_nls(model; reduction=:project)
         for linsolver in (:cholesky, :ldl) # they would form the normal equations
             o = OptimizationOptions(; linsolver)

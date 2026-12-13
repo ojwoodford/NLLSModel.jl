@@ -414,11 +414,11 @@ function projectoptimvars(k, problem::Model, unfixed, numthreads::StaticInt, sto
         min_work::Integer, min_work_cost::Integer, ::Type{T}, projectoptions, formulation::StaticSymbol=static(:hessian); elim=nothing) where T
     isempty(problem.variables) && throw(ArgumentError("The model has no variables"))
     (unfixed isa Integer || count(unfixed) == 1) && check_single_reduction(:project)
-    storage === :sparse && throw(ArgumentError("reduction = :project builds a dense reduced system: storage = :sparse is not available with it; use :auto or :dense."))
+    storage === :sparse && formulation === static(:jacobian) && throw(ArgumentError("formulation = :jacobian: reduction = :project folds into a dense triangular factor of the reduced Jacobian: storage = :sparse is not available with it; use :auto or :dense, or formulation = :hessian."))
     isempty(methods(projectsetup)) && throw(ArgumentError("reduction = :project re-solves the eliminated variables with SecondOrderOptimization's optimizer: load it first (using SecondOrderOptimization)."))
     partition = partition_schur_problem(problem, unfixed, true, elim)
     check_determined(problem, partition)
-    return projectsetup(k, problem, unfixed, numthreads, max_dense_bytes, min_work, min_work_cost, T, projectoptions, formulation; elim)
+    return projectsetup(k, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T, projectoptions, formulation; elim)
 end
 
 # Under :project every eliminated variable is solved on its own, so each must be determined by its costs: at least as many

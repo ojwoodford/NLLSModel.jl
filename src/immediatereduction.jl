@@ -1,18 +1,21 @@
 # Immediate reduction for reduction = :project (improvements.md item 10, P-B): the linearization in the retained
 # variables, formed without storing a block per eliminated variable. The costs are grouped by their eliminated variable
 # (the threaded Schur plan's sort of `problem.costs`); each eliminated variable's Hessian block, coupling and gradient are
-# assembled in a small scratch system and reduced into the dense reduced system `S`, `g_S` at once
-# (BlockLinearSystems' `reduce_block!`), undamped. Costs without an eliminated variable go straight into `S`, `g_S`. The
-# memory is the reduced system and one eliminated block's scratch (per thread), whatever the number of eliminated
-# variables.
+# assembled in a small scratch system and reduced into the reduced system `S`, `g_S` at once (BlockLinearSystems'
+# `reduce_block!`), undamped. Costs without an eliminated variable go straight into `S`, `g_S`. The memory is the reduced
+# system and one eliminated block's scratch (per thread), whatever the number of eliminated variables. `S` is dense, or
+# sparse (improvements.md item 41): the upper triangle of the pattern `:eliminate` lays out (BlockLinearSystems'
+# `build_schur_pattern`), each thread with values of its own on the one pattern.
 
 # The layout: retained blocks 1:nrb (in `S` at `roffsets`), eliminated blocks nrb+1:nrb+neb
-mutable struct ImmediateSchurSystem{T, WS}
+mutable struct ImmediateSchurSystem{T, M <: Union{Matrix{T}, SparseMatrixCSC{T, Int}}, WS}
     blockindices::Vector{UInt}   # each model variable's block, 0 if fixed
     nrb::Int
     roffsets::Vector{Int}        # first entry in S of each retained block, then nr + 1
     d::Int                       # the dimension of the eliminated block being assembled (set by its first cost)
-    S::Matrix{T}                 # the reduced system: both triangles from the retained costs, the reductions in the upper
+    S::M                         # the reduced system. Dense: both triangles from the retained costs, the reductions in the
+                                 # upper. Sparse: the upper triangle only
+    outmap::Vector{Int}          # sparse: for each stored entry of the optimizer's (full) Hessian, its entry of S's values
     gS::Vector{Float64}
     e::Int                       # the eliminated block being assembled (1:neb), 0 for none
     E::Matrix{T}                 # its Hessian block, its coupling to every retained entry, its gradient
@@ -26,16 +29,29 @@ mutable struct ImmediateSchurSystem{T, WS}
     ws::WS
 end
 
-function ImmediateSchurSystem{T}(blockindices::Vector{UInt}, rdims::Vector{Int}, dmax::Int, nvecs::Int) where T
+# `S` is a dense `nr × nr` matrix, or a sparse one whose pattern holds the upper triangle of the reduced system
+function ImmediateSchurSystem{T}(blockindices::Vector{UInt}, rdims::Vector{Int}, dmax::Int, nvecs::Int,
+        S::Union{Matrix{T}, SparseMatrixCSC{T, Int}} = zeros(T, sum(rdims; init=0), sum(rdims; init=0)), outmap::Vector{Int} = Int[]) where T
     nr = sum(rdims; init=0)
     roffsets = push!(computestartindices(rdims), nr + 1)
     ws = BlockLinearSystems.reduce_block_workspace(T, dmax, nr)
-    return ImmediateSchurSystem{T, typeof(ws)}(blockindices, length(rdims), roffsets, 0, zeros(T, nr, nr), zeros(nr), 0,
+    return ImmediateSchurSystem{T, typeof(S), typeof(ws)}(blockindices, length(rdims), roffsets, 0, S, outmap, zeros(nr), 0,
         zeros(T, dmax, dmax), zeros(T, dmax, nr), zeros(dmax), zeros(Bool, length(rdims)), Int[], Int[], zeros(T, dmax, nr), zeros(Int, nvecs), ws)
 end
-# A copy with a reduced system and scratch of its own, for a thread
+# A copy with a reduced system and scratch of its own, for a thread: a sparse one has values of its own on the same pattern
 immediatecopy(s::ImmediateSchurSystem{T}) where T =
-    ImmediateSchurSystem{T}(s.blockindices, diff(s.roffsets), size(s.E, 1), length(s.cursors))
+    ImmediateSchurSystem{T}(s.blockindices, diff(s.roffsets), size(s.E, 1), length(s.cursors), similarvalues(s.S), s.outmap)
+similarvalues(S::Matrix) = zero(S)
+similarvalues(S::SparseMatrixCSC{T, Int}) where T = SparseMatrixCSC(size(S)..., S.colptr, S.rowval, zeros(T, nnz(S)))
+
+# The optimizer's Hessian for a sparse reduced system: both triangles of `U`'s upper-triangle pattern, zero, and for each
+# of its stored entries the entry of `U`'s values it is read from
+function fullhessian(U::SparseMatrixCSC{T, Int}) where T
+    n = size(U, 1)
+    upper = triu(SparseMatrixCSC(n, n, U.colptr, U.rowval, collect(1:nnz(U))))
+    full = upper + copy(transpose(triu(upper, 1)))
+    return SparseMatrixCSC(n, n, full.colptr, full.rowval, zeros(T, nnz(full))), full.nzval
+end
 
 getoffsets(block, sys::ImmediateSchurSystem) = @inbounds(sys.blockindices[varindices(block)])
 
@@ -59,7 +75,8 @@ function begin_eliminated!(sys::ImmediateSchurSystem{T}, e::Int) where T
     return sys
 end
 
-# The current eliminated block reduced into S and g_S; false if its Hessian block is not positive definite
+# The current eliminated block reduced into S and g_S; false if its Hessian block is indefinite (a singular, positive
+# semi-definite one is inverted by its pseudo-inverse in BlockLinearSystems)
 function reduce_eliminated!(sys::ImmediateSchurSystem)
     d = sys.d
     d == 0 && return false # no cost: undetermined
@@ -121,19 +138,7 @@ end
 @inline function immediate_block!(sys::ImmediateSchurSystem, bi::Int, bj::Int, H, oi::Int, oj::Int, di::Int, dj::Int)
     nrb = sys.nrb
     if bi <= nrb && bj <= nrb
-        ri = sys.roffsets[bi] - 1
-        rj = sys.roffsets[bj] - 1
-        if bi == bj
-            @inbounds for b in 1:dj, a in 1:di
-                sys.S[ri + a, rj + b] += H[oi + a, oj + b]
-            end
-        else
-            @inbounds for b in 1:dj, a in 1:di
-                h = H[oi + a, oj + b]
-                sys.S[ri + a, rj + b] += h
-                sys.S[rj + b, ri + a] += h
-            end
-        end
+        add_retained!(sys.S, sys.roffsets[bi] - 1, sys.roffsets[bj] - 1, bi == bj, H, oi, oj, di, dj)
     elseif bi > nrb && bj > nrb
         @inbounds for b in 1:dj, a in 1:di
             sys.E[a, b] += H[oi + a, oj + b]
@@ -153,32 +158,101 @@ end
     return nothing
 end
 
+# The block of H for a pair of retained blocks, at rows `ri` and columns `rj` of S
+@inline function add_retained!(S::Matrix, ri::Int, rj::Int, diagonal::Bool, H, oi::Int, oj::Int, di::Int, dj::Int)
+    if diagonal
+        @inbounds for b in 1:dj, a in 1:di
+            S[ri + a, rj + b] += H[oi + a, oj + b]
+        end
+    else
+        @inbounds for b in 1:dj, a in 1:di
+            h = H[oi + a, oj + b]
+            S[ri + a, rj + b] += h
+            S[rj + b, ri + a] += h
+        end
+    end
+    return nothing
+end
+# Sparse: the upper triangle, each column's rows of the other block a run of stored values
+@inline function add_retained!(S::SparseMatrixCSC, ri::Int, rj::Int, diagonal::Bool, H, oi::Int, oj::Int, di::Int, dj::Int)
+    nz = nonzeros(S)
+    if diagonal
+        @inbounds for b in 1:dj
+            k = storedrun(S, ri + 1, rj + b) - 1
+            for a in 1:b
+                nz[k + a] += H[oi + a, oj + b]
+            end
+        end
+    elseif ri < rj
+        @inbounds for b in 1:dj
+            k = storedrun(S, ri + 1, rj + b) - 1
+            for a in 1:di
+                nz[k + a] += H[oi + a, oj + b]
+            end
+        end
+    else
+        @inbounds for a in 1:di
+            k = storedrun(S, rj + 1, ri + a) - 1
+            for b in 1:dj
+                nz[k + b] += H[oi + a, oj + b]
+            end
+        end
+    end
+    return nothing
+end
+# The position in S's values of row `row` of column `col`, the first of a run of rows the pattern stores (it holds every
+# pair of retained blocks that share a cost)
+@inline function storedrun(S::SparseMatrixCSC, row::Int, col::Int)
+    rv = rowvals(S)
+    lo, hi = Int(S.colptr[col]), Int(S.colptr[col + 1])
+    @inbounds while lo < hi
+        mid = (lo + hi) >>> 1
+        rv[mid] < row ? (lo = mid + 1) : (hi = mid)
+    end
+    return lo
+end
+
 # One cost assembled into the system, and the system zeroed (the Jacobian form's methods: src/immediatejacobian.jl)
 @inline immediate_cost!(sys::ImmediateSchurSystem, vars, cost) = costgradhess!(sys, vars, cost)
 function immediate_zero!(sys::ImmediateSchurSystem)
-    fill!(sys.S, 0)
+    fill!(values_of(sys.S), 0)
     fill!(sys.gS, 0)
     return sys
 end
-# The threads' systems joined into the first, and the reduced system completed: the upper triangle copied to the lower
+values_of(S::Matrix) = S
+values_of(S::SparseMatrixCSC) = nonzeros(S)
+# The threads' systems joined into the first, and a dense reduced system completed: the upper triangle copied to the lower
 function immediate_join!(systems::Vector{<:ImmediateSchurSystem})
     sys = systems[1]
     for t in 2:length(systems)
-        sys.S .+= systems[t].S
+        values_of(sys.S) .+= values_of(systems[t].S)
         sys.gS .+= systems[t].gS
     end
-    S = sys.S
+    mirror!(sys.S)
+    return sys
+end
+function mirror!(S::Matrix)
     @inbounds for j in axes(S, 2), i in 1:j - 1
         S[j, i] = S[i, j]
     end
-    return sys
+    return S
 end
+mirror!(S::SparseMatrixCSC) = S
 immediate_check!(::Vector{<:ImmediateSchurSystem}) = nothing
-# The reduced gradient and Hessian into the optimizer's
+# The reduced gradient and Hessian into the optimizer's: a sparse one (the prototype or a copy of its structure) has both
+# triangles, read from the upper
 function immediate_output!(g, H, sys::ImmediateSchurSystem)
     copyto!(g, sys.gS)
-    copyto!(H, sys.S)
+    output_hessian!(H, sys.S, sys.outmap)
     return nothing
+end
+output_hessian!(H, S::Matrix, _) = copyto!(H, S)
+function output_hessian!(H::SparseMatrixCSC, S::SparseMatrixCSC, outmap::Vector{Int})
+    nzH, nzS = nonzeros(H), nonzeros(S)
+    @inbounds for i in eachindex(outmap)
+        nzH[i] = nzS[outmap[i]]
+    end
+    return H
 end
 
 # The plan: the model's cost vectors sorted by eliminated variable, those without one last (the threaded Schur plan's

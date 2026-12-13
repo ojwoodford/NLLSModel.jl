@@ -70,9 +70,17 @@ last accepted step, with the same `OptimizationOptions`), and the cost is the le
 The linearization is reduced to the retained variables with the eliminated blocks undamped, so the optimizer's damping
 acts on the retained variables only. It is reduced as it is formed: the costs are taken eliminated variable by
 eliminated variable, and each one's Hessian block, coupling and gradient are folded into the reduced system as soon as
-they are assembled, so no block is kept per eliminated variable. The memory of the linearization is the dense reduced
-system (one per thread when it is threaded) and one eliminated variable's blocks, whatever the number of eliminated
-variables; `:eliminate` stores every eliminated variable's blocks.
+they are assembled, so no block is kept per eliminated variable. The memory of the linearization is the reduced system
+(one per thread when it is threaded) and one eliminated variable's blocks, whatever the number of eliminated variables;
+`:eliminate` stores every eliminated variable's blocks. The reduced system is stored dense or sparse as under
+`:eliminate`: `storage = :auto` applies the same rule to the same pattern, and `:dense` or `:sparse` forces the choice. A
+sparse one is handed to the optimizer as a `SparseMatrixCSC`, and its threads share one pattern, each with values of
+its own.
+
+An eliminated variable's Hessian block may be singular at a re-solved point: a variable that the residuals there determine
+only in some directions (a distant point seen with little parallax, say). It is then inverted by its pseudo-inverse,
+which gives the reduced system in the limit of zero damping on that block. Only a block with negative curvature (from a
+robust kernel's second-derivative term) cannot be reduced: that is an `ArgumentError`, which suggests `:eliminate`.
 
 ```julia
 optimize!(problem, options; reduction = :project)
@@ -82,15 +90,18 @@ With `formulation = :jacobian` each eliminated variable's rows of the Jacobian a
 assembled, and the rows left are folded into a running triangular factor of the reduced Jacobian. The optimizer is handed
 that factor: the same least-squares problem, with no normal equations formed. The memory is again independent of the number
 of eliminated variables: a few matrices of the reduced system's size per thread, and the rows of one eliminated variable.
+The factor is always dense: `storage = :sparse` is an `ArgumentError` with `formulation = :jacobian`.
 It takes `linsolver = :auto`, `:qr` or `:lsmr`. The folding calls LAPACK from each thread, so with several Julia threads set
-`BLAS.set_num_threads(1)`.
+`BLAS.set_num_threads(1)`. An eliminated variable whose Jacobian is rank deficient at a re-solved point is reduced by
+its pseudo-inverse, as on the Hessian path, the directions it does not determine dropped; only a Jacobian that is not
+finite cannot be reduced.
 
 Its costs: a re-solve of every eliminated variable at each trial point, so an iteration costs more than under
 `:eliminate`; in return it can take fewer iterations when the eliminated variables are far from their optimum, and on a
 problem linear in the eliminated variables its iterates do not depend on their starting values. It needs
 `SecondOrderOptimization` loaded, more than one unfixed variable, eliminated
-variables each with at least as many residual rows as dimensions, and the dense reduced system (`storage = :auto` or
-`:dense`); otherwise it is an `ArgumentError`, raised before any work. `:auto` never chooses it.
+variables each with at least as many residual rows as dimensions; otherwise it is an `ArgumentError`, raised before any
+work. `:auto` never chooses it.
 
 ## Choosing a Configuration Automatically
 
