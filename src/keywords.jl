@@ -105,11 +105,13 @@ The same for [`optimvars`](@ref), [`optimvars_nls`](@ref), [`flat_optimvars_nls`
   its memory does not grow with the number of eliminated variables. It takes fewer outer iterations where
   the eliminated variables are far from their optimum or nonlinear. It needs `SecondOrderOptimization` loaded (the
   re-solves are its), more than one unfixed variable, eliminated variables each with at least as many
-  residual rows as dimensions (an `ArgumentError` otherwise, raised before any work), and the dense reduced system
-  (`storage = :auto` or `:dense`; `:sparse` is an `ArgumentError`). `:auto` never chooses it. The wrappers above
+  residual rows as dimensions (an `ArgumentError` otherwise, raised before any work). The reduced system is stored
+  dense or sparse by `storage`, as under `:eliminate` (`:auto` by the same rule, on the same pattern); a sparse one is
+  handed to the optimizer as a `SparseMatrixCSC` with both triangles. `:auto` never chooses `:project`. The wrappers above
   and `optimvars_nls` refuse it with an `ArgumentError`. With `formulation = :jacobian` each eliminated variable's rows of
   the Jacobian are reduced by QR and folded into a running triangular factor of the reduced Jacobian, which is what the
-  optimizer is handed; no normal equations are formed, and the memory is as above.
+  optimizer is handed; no normal equations are formed, and the memory is as above. That factor is always dense
+  (`storage = :sparse` is an `ArgumentError` there).
 - `eliminate = nothing`: which variables are eliminated when the model is reduced (`reduction` other than `:none`), in
   place of the `iseliminable` trait: a variable index, a variable type, a Boolean mask or a list of indices, as for
   `unfixed`. `nothing` leaves the choice to the trait. It selects the same variables for `:auto`, `:eliminate` and

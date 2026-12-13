@@ -1,4 +1,4 @@
-using NLLSModel, Test, Static, StaticArrays, Random, LinearAlgebra
+using NLLSModel, Test, Static, StaticArrays, Random, LinearAlgebra, SparseArrays
 using SecondOrderOptimization, OptimizationVariableInterface
 
 include("fixtures/loader.jl")
@@ -24,15 +24,15 @@ fixture("eliminablesizes")
     end
     # The immediate reduction on several threads (each with a reduced system of its own, summed) gives the reduced system
     # of one thread to rounding
-    @testset "per-thread reduced systems as one" begin
+    @testset "per-thread reduced systems as one, $storage" for storage in (:dense, :sparse)
         model = sizedmodel(3; nlms=2000)
-        f, fdf!, x0, H = optimvars(model; reduction=:project)
+        f, fdf!, x0, H = optimvars(model; reduction=:project, storage)
         @test length(f.systems) == nt
         g = zeros(size(H, 1))
         c = fdf!(g, H, x0)
         f.systems = f.systems[1:1]
         f.eranges = [1:length(f.eliminated)]
-        g1, H1 = zeros(size(H, 1)), zeros(size(H))
+        g1, H1 = zeros(size(H, 1)), copy(H)
         c1 = fdf!(g1, H1, x0) # at the tagged point: no re-solve
         @test c ≈ c1 rtol=1e-12
         @test g ≈ g1 rtol=1e-10

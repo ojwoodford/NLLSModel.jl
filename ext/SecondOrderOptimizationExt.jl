@@ -357,16 +357,15 @@ copyvar(x) = ismutablevar(x) ? copy(x) : x
 # A copy of a vector of variables, of the same element type
 copyvars(v::AbstractVector) = (w = similar(v); for i in eachindex(v); w[i] = copyvar(v[i]); end; w)
 
-function NLLSModel.projectsetup(k, model::Model, unfixed, numthreads::StaticInt, max_dense_bytes::Int, min_work::Integer,
+function NLLSModel.projectsetup(k, model::Model, unfixed, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int, min_work::Integer,
         min_work_cost::Integer, ::Type{T}, projectoptions, formulation::StaticSymbol{FM}; elim = nothing) where {T, FM}
     partition = NLLSModel.partition_schur_problem(model, unfixed, true, elim)
     # The block order of :eliminate's Schur layout (BlockLinearSystems' `blockorder`), so that both see the retained
-    # variables in the same order
+    # variables in the same order, and on the Hessian path its storage rule and pattern
     structure = NLLSModel.BlockLinearSystems.SchurStructure(partition.blocksizes, partition.rowblocks;
         eliminated = partition.eliminated)
     order = partition.unfixed_raw[NLLSModel.BlockLinearSystems.blockorder(structure)]
     nrb = count(.!partition.eliminated)
-    structure = nothing
     retained = order[1:nrb]
     eliminated = order[nrb + 1:end]
     neb = length(eliminated)
@@ -374,7 +373,13 @@ function NLLSModel.projectsetup(k, model::Model, unfixed, numthreads::StaticInt,
     edims = [Int(dynamic(nvars(model.variables[i]))) for i in eliminated]
     nr = sum(rdims)
     jacobian = FM === :jacobian
-    NLLSModel.check_densefits(jacobian ? "reduced Jacobian factor" : "reduced Hessian", nr + jacobian, nr, max_dense_bytes, "raise max_dense_bytes, or use reduction = :eliminate", T)
+    if jacobian
+        NLLSModel.check_densefits("reduced Jacobian factor", nr + 1, nr, max_dense_bytes, "raise max_dense_bytes, or use reduction = :eliminate", T)
+        dense, pattern = true, nothing
+    else
+        dense, pattern, _ = NLLSModel.reduced_storage(structure, storage, max_dense_bytes, "reduced Hessian", T; needpattern = true)
+    end
+    structure = nothing
     blockindices = zeros(UInt, length(model.variables))
     for (b, v) in enumerate(order)
         blockindices[v] = b
@@ -383,8 +388,15 @@ function NLLSModel.projectsetup(k, model::Model, unfixed, numthreads::StaticInt,
     work = NLLSModel.workestimates(model, order)
     n = NLLSModel.threadcount(jacobian ? work.jacobianfill : work.hessianfill, min_work, dynamic(numthreads), neb)
     dmax = maximum(edims; init = 1)
-    sys = jacobian ? NLLSModel.ImmediateQRSystem{T}(model, plan, rdims, dmax) :
-        NLLSModel.ImmediateSchurSystem{T}(blockindices, rdims, dmax, length(values(model.costs)))
+    sys, H = if jacobian
+        NLLSModel.ImmediateQRSystem{T}(model, plan, rdims, dmax), zeros(T, nr + 1, nr)
+    elseif dense
+        NLLSModel.ImmediateSchurSystem{T}(blockindices, rdims, dmax, length(values(model.costs))), zeros(T, nr, nr)
+    else
+        # Sparse: each thread accumulates the upper triangle of :eliminate's pattern; the optimizer's Hessian has both
+        Hs, outmap = NLLSModel.fullhessian(pattern.S_sparse)
+        NLLSModel.ImmediateSchurSystem{T}(blockindices, rdims, dmax, length(values(model.costs)), pattern.S_sparse, outmap), Hs
+    end
     systems = [sys; [NLLSModel.immediatecopy(sys) for _ in 2:n]]
     ffull = NLLSModel.MultiVarCostFunc(model, order, numthreads, min_work_cost)
     xr = model.variables[retained]
@@ -392,7 +404,7 @@ function NLLSModel.projectsetup(k, model::Model, unfixed, numthreads::StaticInt,
     p = ProjectedProblem(model, retained, eliminated, ffull, systems, plan, NLLSModel.immediate_ranges(model, plan, n),
         model.variables[order], copyvars(xe), copyvars(xe), copyvars(xr), false,
         resolveoptions(systems, something(projectoptions, OptimizationOptions())), Int(dynamic(numthreads)), 0, 0)
-    return k(p, p, xr, zeros(T, nr + jacobian, nr))
+    return k(p, p, xr, H)
 end
 
 # The eliminated variables re-solved at the retained ones `x`, from the base set: the working set, tagged `x`

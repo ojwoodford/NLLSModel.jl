@@ -1,4 +1,4 @@
-using NLLSModel, Test, Static, StaticArrays, Random, LinearAlgebra
+using NLLSModel, Test, Static, StaticArrays, Random, LinearAlgebra, SparseArrays
 using SecondOrderOptimization, OptimizationVariableInterface
 
 include("fixtures/loader.jl")
@@ -109,12 +109,44 @@ fixture("jacobiancombinations")
         @test H == H'
     end
 
+    # A sparse reduced system (improvements.md item 41): the upper triangle of :eliminate's pattern, handed to the optimizer
+    # with both triangles; the same values as the dense one, to rounding (1 ulp was seen in entries of the diagonal blocks,
+    # where the reduction's runs are shortest; not traced further)
+    @testset "sparse reduced system as dense, eliminated blocks of $N, $T" for N in (1, 3), T in (Float64, Float32)
+        model = sizedmodel(N)
+        fd, fdfd!, x0, Hd = optimvars(deepcopy(model); reduction=:project, storage=:dense, numthreads=static(1), precision=T)
+        fs, fdfs!, _, Hs = optimvars(deepcopy(model); reduction=:project, storage=:sparse, numthreads=static(1), precision=T)
+        @test Hd isa Matrix{T} && Hs isa SparseMatrixCSC{T, Int}
+        gd, gs = zeros(size(Hd, 1)), zeros(size(Hd, 1))
+        @test fdfd!(gd, Hd, x0) == fdfs!(gs, Hs, x0)
+        @test gs == gd
+        @test Matrix(Hs) ≈ Hd rtol=8eps(T)
+        @test issymmetric(Hs)
+        # Its pattern is that of :eliminate's reduced system: only the pairs of retained variables that share a cost or an
+        # eliminated variable are stored
+        @test nnz(Hs) < length(Hd)
+        # The linearization at the point already solved allocates nothing, as the dense one
+        linallocs(fdf!, g, H, x) = (fdf!(g, H, x); @allocated fdf!(g, H, x))
+        @test linallocs(fdfs!, gs, Hs, x0) == linallocs(fdfd!, gd, Hd, x0) == 0
+    end
+
+    # storage = :auto chooses as under :eliminate: from the predicted fill of the factor, and never dense above max_dense_bytes
+    @testset "storage = :auto, the rule of :eliminate, max_dense_bytes = $bytes" for bytes in (NLLSModel.MAX_DENSE_BYTES, 1024)
+        for model in (sizedmodel(3), expproblem(5))
+            H = optimvars(deepcopy(model); reduction=:project, max_dense_bytes=bytes, numthreads=static(1))[4]
+            He = optimvars(deepcopy(model); reduction=:eliminate, max_dense_bytes=bytes, numthreads=static(1))[4]
+            @test (H isa SparseMatrixCSC) == !(He isa NLLSModel.BlockLinearSystems.SchurBlockHessian{Float64, Matrix{Float64}})
+        end
+        bytes == 1024 && @test optimvars(sizedmodel(3); reduction=:project, max_dense_bytes=bytes, numthreads=static(1))[4] isa SparseMatrixCSC
+        bytes == 1024 && @test_throws "max_dense_bytes" optimvars(sizedmodel(3); reduction=:project, storage=:dense, max_dense_bytes=bytes)
+    end
+
     # The linearization's memory does not grow with the number of eliminated variables (beyond the index of each model
     # variable's block, which every path keeps)
-    @testset "the linearization keeps nothing per eliminated variable" begin
+    @testset "the linearization keeps nothing per eliminated variable, $storage" for storage in (:dense, :sparse)
         lin(f) = Base.summarysize((f.systems, f.plan, f.eranges)) - Base.summarysize(f.plan.blockindices)
-        small = optimvars(sizedmodel(3; nlms=10); reduction=:project, numthreads=static(1))[1]
-        large = optimvars(sizedmodel(3; nlms=1000); reduction=:project, numthreads=static(1))[1]
+        small = optimvars(sizedmodel(3; nlms=10); reduction=:project, storage, numthreads=static(1))[1]
+        large = optimvars(sizedmodel(3; nlms=1000); reduction=:project, storage, numthreads=static(1))[1]
         @test lin(small) == lin(large)
     end
 
@@ -175,7 +207,8 @@ fixture("jacobiancombinations")
         end
         ref = step(reduction=:none, storage=:dense, linsolver=:cholesky)
         @test norm(ref) > 1e-3 # a step to compare
-        for (reduction, storage) in ((:none, :dense), (:none, :sparse), (:eliminate, :dense), (:eliminate, :sparse), (:project, :auto)),
+        for (reduction, storage) in ((:none, :dense), (:none, :sparse), (:eliminate, :dense), (:eliminate, :sparse), (:project, :auto),
+                (:project, :dense), (:project, :sparse)),
                 linsolver in (:auto, :cholesky, :ldl)
             @testset ":hessian, $reduction, $storage, $linsolver" begin
                 @test step(; reduction, storage, linsolver) ≈ ref rtol=1e-8
@@ -256,7 +289,6 @@ fixture("jacobiancombinations")
     @testset "refused where it cannot work" begin
         model = expproblem(3)
         @test_throws "needs more than one unfixed variable" optimvars(model; reduction=:project, unfixed=1)
-        @test_throws "storage = :sparse" optimvars(model; reduction=:project, storage=:sparse)
         @test_throws "Jacobian path" optimvars_nls(model; reduction=:project)
         for linsolver in (:cholesky, :ldl) # they would form the normal equations
             o = OptimizationOptions(; linsolver)
