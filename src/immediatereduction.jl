@@ -75,8 +75,8 @@ function begin_eliminated!(sys::ImmediateSchurSystem{T}, e::Int) where T
     return sys
 end
 
-# The current eliminated block reduced into S and g_S; false if its Hessian block is indefinite (a singular, positive
-# semi-definite one is inverted by its pseudo-inverse in BlockLinearSystems)
+# The current eliminated block reduced into S and g_S; false if its Hessian block is indefinite or not finite (a
+# singular, positive semi-definite one is inverted by its pseudo-inverse in BlockLinearSystems)
 function reduce_eliminated!(sys::ImmediateSchurSystem)
     d = sys.d
     d == 0 && return false # no cost: undetermined
@@ -330,7 +330,8 @@ function immediate_fill!(sys, plan::ImmediatePlan, vars, costs::CostStruct, eran
 end
 
 # The reduced system of the whole problem: on one thread, or on `length(copies) + 1` threads, each with a reduced system
-# of its own (D12's per-thread copies), joined into the first at the end. NaN, and nothing joined, if a block is singular.
+# of its own (D12's per-thread copies), joined into the first at the end. NaN, and nothing joined, if a block cannot be
+# reduced.
 struct ImmediateArgs{S, P, V, C, R}
     systems::S
     plan::P

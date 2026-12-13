@@ -80,7 +80,8 @@ its own.
 An eliminated variable's Hessian block may be singular at a re-solved point: a variable that the residuals there determine
 only in some directions (a distant point seen with little parallax, say). It is then inverted by its pseudo-inverse,
 which gives the reduced system in the limit of zero damping on that block. Only a block with negative curvature (from a
-robust kernel's second-derivative term) cannot be reduced: that is an `ArgumentError`, which suggests `:eliminate`.
+robust kernel's second-derivative term), or one that is not finite, cannot be reduced: that is an `ArgumentError`, which
+suggests `:eliminate`.
 
 ```julia
 optimize!(problem, options; reduction = :project)

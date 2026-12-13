@@ -456,10 +456,10 @@ function (p::ProjectedProblem)(g, H, x)
 end
 
 # Why an eliminated block cannot be reduced. On the Hessian path a singular, positive semi-definite block is inverted by its
-# pseudo-inverse (BlockLinearSystems' fallback, improvements.md item 42), so only an indefinite one fails: one with
-# negative curvature, from a kernel's second-derivative term. The QR elimination of the Jacobian path reduces a
-# rank-deficient block the same way, so only a Jacobian that is not finite fails there.
-projectfailure(::Vector{<:NLLSModel.ImmediateSchurSystem}) = "an eliminated variable's Hessian block is indefinite"
+# pseudo-inverse (BlockLinearSystems' fallback, improvements.md item 42), so only an indefinite one fails (one with
+# negative curvature, from a kernel's second-derivative term), or one that is not finite. The QR elimination of the
+# Jacobian path reduces a rank-deficient block the same way, so only a Jacobian that is not finite fails there.
+projectfailure(::Vector{<:NLLSModel.ImmediateSchurSystem}) = "an eliminated variable's Hessian block is indefinite or not finite"
 projectfailure(::Vector{<:NLLSModel.ImmediateQRSystem}) = "an eliminated variable's Jacobian is not finite"
 
 # After an accepted step (the optimizer calls its callback once per iteration, at the point it moves to): the working set
