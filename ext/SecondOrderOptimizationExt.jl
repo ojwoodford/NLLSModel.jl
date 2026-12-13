@@ -445,7 +445,8 @@ end
 
 # Why an eliminated block cannot be reduced. On the Hessian path a singular, positive semi-definite block is inverted by its
 # pseudo-inverse (BlockLinearSystems' fallback, improvements.md item 42), so only an indefinite one fails: one with
-# negative curvature, from a kernel's second-derivative term. The QR elimination of the Jacobian path has no such fallback.
+# negative curvature, from a kernel's second-derivative term. The QR elimination of the Jacobian path reduces a
+# rank-deficient block the same way, so only a Jacobian that is not finite fails there.
 projectfailure(::Vector{<:NLLSModel.ImmediateSchurSystem}) = "an eliminated variable's Hessian block is indefinite"
 projectfailure(::Vector{<:NLLSModel.ImmediateQRSystem}) = "an eliminated variable's Jacobian is not finite"
 
