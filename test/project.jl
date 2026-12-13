@@ -114,6 +114,8 @@ fixture("jacobiancombinations")
     # where the reduction's runs are shortest; not traced further)
     @testset "sparse reduced system as dense, eliminated blocks of $N, $T" for N in (1, 3), T in (Float64, Float32)
         model = sizedmodel(N)
+        # A link from a later pose to an earlier one: a cost whose retained blocks come in the opposite order to the layout
+        addcost!(model, SizedLink(model.variables[2] - model.variables[5], 5, 2))
         fd, fdfd!, x0, Hd = optimvars(deepcopy(model); reduction=:project, storage=:dense, numthreads=static(1), precision=T)
         fs, fdfs!, _, Hs = optimvars(deepcopy(model); reduction=:project, storage=:sparse, numthreads=static(1), precision=T)
         @test Hd isa Matrix{T} && Hs isa SparseMatrixCSC{T, Int}
