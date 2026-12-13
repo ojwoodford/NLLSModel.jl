@@ -633,9 +633,9 @@ evaluators. Then:
   [`optimvars_nls`](@ref) builds it.
 - **Reduction and storage:** what `:auto` builds, on the formulation's path; for the normal equations from the Jacobian,
   `reduction = :none` and `storage = :dense`, which the product needs.
-- **Linear solver:** on the Hessian path, `:cholesky` for a static, dense or eliminated system and `:ldl` for a sparse
-  one (what `linsolver = :auto` uses), but `:ldl` whenever a cost is not a residual, since the Hessian can then be
-  indefinite; on the Jacobian path `:qr`, and `:cholesky` (of `JᵀJ`, formed from the Jacobian in one product) for the
+- **Linear solver:** on the Hessian path, `:cholesky` for a static, dense, sparse (CHOLMOD) or eliminated system, or
+  `:ldl` for a sparse one of an element type CHOLMOD does not factorize (`Float32` before SparseArrays 1.13), but `:ldl`
+  whenever a cost is not a residual, since the Hessian can then be indefinite; on the Jacobian path `:qr`, and `:cholesky` (of `JᵀJ`, formed from the Jacobian in one product) for the
   normal equations from the Jacobian.
 - **Iterator:** `:levenbergmarquardt` when the formulation's rule finds the Jacobian numerically rank-deficient (a gauge
   freedom: the undamped system is singular, and the damping makes it solvable); otherwise `:dogleg`. Undamped `:newton`,

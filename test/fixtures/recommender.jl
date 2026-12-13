@@ -117,7 +117,7 @@ const REC_MODELS = (
     (name = "several variables, dense", make = () -> chainproblem(5, 2, 2)[1],
         kind = :dense, formulation = :hessian, linsolver = :cholesky),
     (name = "several variables, sparse", make = () -> chainproblem(60, 2, 2)[1],
-        kind = :sparse, formulation = :hessian, linsolver = :ldl),
+        kind = :sparse, formulation = :hessian, linsolver = :cholesky),
     (name = "eliminable, dense reduced system", make = () -> posechain(8, 12),
         kind = :schur_dense, formulation = :hessian, linsolver = :cholesky),
     (name = "eliminable, sparse reduced system", make = () -> posechain(200, 100),

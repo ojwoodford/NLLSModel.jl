@@ -16,9 +16,9 @@ In nonlinear least squares, the normal equations at each iteration have the form
 
 Set the `linsolver` keyword in `OptimizationOptions` (or `NLLSOptions`):
 
-- `:auto` (default): Uses dense Cholesky (with QR fallback) for `BlockDenseMatrix` and static systems, and zero-allocation sparse $LDL^T$ (`LDLFactorizations.jl`) for `BlockSparseMatrix`.
+- `:auto` (default): Uses dense Cholesky for `BlockDenseMatrix` and static systems, and sparse Cholesky (CHOLMOD) for `BlockSparseMatrix` from DampedLinearSolve 0.2.1 (sparse $LDL^T$ from `LDLFactorizations.jl` before it, and still for a `Float32` system where CHOLMOD is `Float64` only).
 - `:ldl`: Uses `LDLFactorizations.jl` for sparse systems and Bunch-Kaufman symmetric indefinite factorization for dense/static systems.
-- `:cholesky`: Uses Cholesky factorization (with QR fallback if not positive definite) for both dense and sparse systems.
+- `:cholesky`: Uses Cholesky factorization for both dense and sparse systems; if the matrix is not positive definite the solve reports `NotPositiveDefinite`, with no fallback, and the iterator handles it (LM raises the damping).
 - `:qr`: Uses QR factorization for maximum numerical stability on ill-conditioned systems.
 
 ```julia
@@ -134,8 +134,8 @@ costs and 290 residual rows, at the model's current values:
       What storage = :auto builds: the 90×90 reduced system is stored sparse,
       from the predicted fill of its Cholesky factor.
   linsolver   = :cholesky
-      Cholesky of the reduced system (falling back to Bunch-Kaufman), which
-      linsolver = :auto uses for the Schur complement.
+      Cholesky of the reduced system, which linsolver = :auto uses for the Schur
+      complement.
   iterator    = :dogleg
       Dogleg: a trust-region method that starts from the Gauss-Newton step and
       controls its length.
