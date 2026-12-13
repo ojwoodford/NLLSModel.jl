@@ -88,8 +88,9 @@ assembled, and the rows left are folded into a running triangular factor of the 
 that factor: the same least-squares problem, with no normal equations formed. The memory is again independent of the number
 of eliminated variables: a few matrices of the reduced system's size per thread, and the rows of one eliminated variable.
 It takes `linsolver = :auto`, `:qr` or `:lsmr`. The folding calls LAPACK from each thread, so with several Julia threads set
-`BLAS.set_num_threads(1)`. Unlike the Hessian path, it has no fallback for an eliminated variable whose Jacobian is rank
-deficient at a re-solved point: that is an `ArgumentError`.
+`BLAS.set_num_threads(1)`. An eliminated variable whose Jacobian is rank deficient at a re-solved point is reduced by
+its pseudo-inverse, as on the Hessian path, the directions it does not determine dropped; only a Jacobian that is not
+finite cannot be reduced.
 
 Its costs: a re-solve of every eliminated variable at each trial point, so an iteration costs more than under
 `:eliminate`; in return it can take fewer iterations when the eliminated variables are far from their optimum, and on a

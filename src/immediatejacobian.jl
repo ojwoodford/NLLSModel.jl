@@ -77,7 +77,8 @@ function begin_eliminated!(sys::ImmediateQRSystem, e::Int)
     empty!(sys.cols)
     return sys
 end
-# The assembled rows reduced and folded into the running factor; false if the eliminated block is rank deficient there
+# The assembled rows reduced and folded into the running factor (a rank-deficient eliminated block by its
+# pseudo-inverse); false if the block is not finite
 function reduce_eliminated!(sys::ImmediateQRSystem)
     sys.e > 0 && sys.d == 0 && return false # no cost: undetermined
     M = sys.rows

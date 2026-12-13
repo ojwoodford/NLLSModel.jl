@@ -77,7 +77,14 @@ fixture("jacobiancombinations")
         rp = optimize!(mp, o; reduction=:project, numthreads=static(1))
         @test isconverged(rp) && rp.bestcost < rp.startcost
         @test mp.variables[1][1] ≈ mp.variables[1][2] rtol=1e-4
-        @test_throws "Jacobian is rank deficient" optimize!(deepcopy(model), o; formulation=:jacobian, reduction=:project, numthreads=static(1))
+        # The Jacobian path reduces the singular blocks by their pseudo-inverse too, and runs. Its QR keeps a block whose
+        # rates differ by rounding (it refuses only a block singular to about eps, where the Hessian path's Cholesky
+        # refuses one singular to about √eps), so rounding breaks the symmetry and it goes on to the lower minimum, that
+        # of two exponentials (measured 2026-12-13: 0.000769, that of :eliminate, against 0.001987)
+        mj = deepcopy(model)
+        rj = optimize!(mj, o; formulation=:jacobian, reduction=:project, numthreads=static(1))
+        @test isconverged(rj)
+        @test rj.bestcost <= rp.bestcost
     end
 
     # Immediate reduction (item 10 P-B): each eliminated variable reduced into the reduced system as soon as its costs are

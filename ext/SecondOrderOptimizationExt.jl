@@ -447,7 +447,7 @@ end
 # pseudo-inverse (BlockLinearSystems' fallback, improvements.md item 42), so only an indefinite one fails: one with
 # negative curvature, from a kernel's second-derivative term. The QR elimination of the Jacobian path has no such fallback.
 projectfailure(::Vector{<:NLLSModel.ImmediateSchurSystem}) = "an eliminated variable's Hessian block is indefinite"
-projectfailure(::Vector{<:NLLSModel.ImmediateQRSystem}) = "an eliminated variable's Jacobian is rank deficient"
+projectfailure(::Vector{<:NLLSModel.ImmediateQRSystem}) = "an eliminated variable's Jacobian is not finite"
 
 # After an accepted step (the optimizer calls its callback once per iteration, at the point it moves to): the working set
 # becomes the base set, and the model holds the point, for a caller's callback that reads it
