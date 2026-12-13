@@ -126,7 +126,7 @@ collectkernelresidualsvec!(s, logvolume, K, vars, index, j, v::AbstractVector) =
 function collectkernelresidualsvec!(s, logvolume, K, vars, index, j, v::AbstractVector{<:AbstractAdaptiveResidual})
     for c in v
         varindices(c)[1] == index || continue
-        cvars = getvars(c, vars)
+        cvars = costvars(c, vars)
         j += 1
         @inbounds s[j] = Float64(sqnorm(computeresidual(c, Base.tail(cvars)...)))
         storelogvolume!(logvolume, K, j, cvars[1])

@@ -52,7 +52,7 @@ end
 NLLSModel.ndeps(::CostResidual) = static(1)
 NLLSModel.nres(::CostResidual) = static(1)
 NLLSModel.varindices(r::CostResidual) = SVector(r.varind)
-NLLSModel.getvars(r::CostResidual, vars::Vector) = (vars[r.varind]::Float64,)
+NLLSModel.vartypes(::Type{<:CostResidual}) = Tuple{Float64}
 NLLSModel.computeresidual(::CostResidual, x) = SVector(10.0 - x)
 NLLSModel.robustkernel(::CostResidual) = Huber2oKernel(1.0)
 Base.eltype(::CostResidual) = Float64

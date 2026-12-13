@@ -36,8 +36,26 @@ hessiansetup(model::Model, keywords::NamedTuple) = withhessiansetup(identity, mo
 struct HessianSetupThen{K}
     k::K
 end
-(h::HessianSetupThen)(f, fdf!, x0, H) = h.k(ModelSetup(HessianObjective(f, hessianlinearization(fdf!); H), f, x0, fdf!))
+(h::HessianSetupThen)(f, fdf!, x0, H) = h.k(ModelSetup(HessianObjective(hessiancost(f, fdf!), hessianlinearization(fdf!); H), f, x0, fdf!))
 hessianlinearization(fdf!) = fdf!
+# The cost paired with a value linearization does not store the point in the model either (NLLSModel's src/optimize.jl)
+hessiancost(f, fdf!) = f
+hessiancost(f::NLLSModel.SingleVarCostFunc, fdf!::NLLSModel.SingleVarCostGradHess{<:NLLSModel.UniVariateLSstatic}) = NLLSModel.SingleVarValueCost(f)
+
+# A solve in value form leaves the model's variable at its start point until the solution is written back. A caller's
+# callback may read the model, so the trial point is written there before each call of it; with no callback nothing is.
+struct ModelPointCallback{CB, V}
+    callback::CB
+    variables::V
+    unfixed::Int
+end
+@inline function (c::ModelPointCallback)(cost, x, data, iteratedata)
+    @inbounds c.variables[c.unfixed] = x
+    return c.callback(cost, x, data, iteratedata)
+end
+modelcallback(callback, model::Model, f) = callback
+modelcallback(callback::typeof(nullcallback), model::Model, f::NLLSModel.SingleVarCostFunc) = callback
+modelcallback(callback, model::Model, f::NLLSModel.SingleVarCostFunc) = ModelPointCallback(callback, model.variables, Int(f.unfixed))
 hessianlinearization(fdf!::NLLSModel.SingleVarCostGradHess{<:NLLSModel.UniVariateLSstatic}) = ValueLinearization(NLLSModel.SingleVarValueFold(fdf!))
 
 # The Jacobian formulation: the residual vector and the Jacobian, solved by the optimizer from the Jacobian prototype that
@@ -48,6 +66,8 @@ hessianlinearization(fdf!::NLLSModel.SingleVarCostGradHess{<:NLLSModel.UniVariat
 function withjacobiansetup(k, model::Model, keywords::NamedTuple)
     then = JacobianSetupThen(k, Ref(false))
     try
+        # Projection evaluates its reduced system through the projected problem, not `optimvars_nls`'s functors
+        keywords.reduction === :project && return NLLSModel.withprojectnls(ProjectJacobianThen(then), model; keywords...)
         return NLLSModel.withoptimvars_nls(then, model; keywords...)
     catch err
         err isa ArgumentError && !then.started[] ? throw(ArgumentError("formulation = :jacobian: " * err.msg)) : rethrow()
@@ -61,6 +81,14 @@ end
 function (j::JacobianSetupThen)(f, _, resjac!, x0, J)
     j.started[] = true
     return j.k(ModelSetup(JacobianObjective(f, JacobianResJac(resjac!), J), f, x0, resjac!))
+end
+
+struct ProjectJacobianThen{K}
+    then::K
+end
+function (j::ProjectJacobianThen)(p, _, x0, J)
+    j.then.started[] = true
+    return j.then.k(ModelSetup(JacobianObjective(p, p, J), p, x0, p))
 end
 
 # The start point of a stored setup, read from the model's variables as they are now: a single variable is the model's
@@ -81,10 +109,10 @@ end
 # methods are specialized on it (a function passed through is otherwise not), and a cached call dispatches nothing.
 function runsetup!(model::Model, s::ModelSetup, x0, options, callback::CB, workspace) where CB
     if ismutablevar(x0)
-        result = SecondOrderOptimization.optimize!(x0, s.obj, options; callback, workspace)
+        result = SecondOrderOptimization.optimize!(x0, s.obj, options; callback = projectcallback(callback, s.f, options), workspace)
         syncvars!(model, s.sync, x0)
     else
-        x, result = SecondOrderOptimization.optimize(x0, s.obj, options; callback, workspace)
+        x, result = SecondOrderOptimization.optimize(x0, s.obj, options; callback = modelcallback(callback, model, s.f), workspace)
         syncvars!(model, s.sync, x)
     end
     return result::OptimizationResult
@@ -97,6 +125,15 @@ function checkkeywords(formulation::Symbol, reduction::Symbol, storage::Symbol, 
     NLLSModel.check_storage(storage)
     NLLSModel.check_no_blocksparse(storage, "optimize!")
     NLLSModel.check_precision(precision)
+    return nothing
+end
+
+# `:project` on the Jacobian path: the solvers that work on the reduced Jacobian. `:cholesky` and `:ldl` would form its
+# normal equations.
+function checkprojectsolver(formulation::Symbol, reduction::Symbol, options::OptimizationOptions)
+    formulation === :jacobian && reduction === :project || return nothing
+    linsolver = dynamic(options.linsolver)
+    linsolver in (:auto, :qr, :lsmr) || throw(ArgumentError("formulation = :jacobian: reduction = :project takes linsolver = :auto, :qr or :lsmr, which work on the reduced Jacobian (got $(repr(linsolver))); for :cholesky or :ldl use formulation = :hessian."))
     return nothing
 end
 
@@ -159,7 +196,7 @@ $JACOBIAN_FORMULATION_DOC
 `formulation` is a keyword here only: it is not a field of `OptimizationOptions` and is not inferred from `options.linsolver`. Any
 other value is an `ArgumentError`. `precision = Float32` builds the linear system (on either path, and its elimination) in
 single precision, everything else in double; see the keywords below, and the "Single Precision" section of the
-linear-solvers tutorial for when it pays. `callback` is passed to the optimizer. The default of `min_work` is the
+linear-solvers tutorial for when it pays. `callback` is passed to the optimizer. While a single variable of static size is being optimized on one thread, `model.variables` keeps its start value until the solution is written back at the end; a callback finds the trial point there, written before each call of it. The default of `min_work` is the
 formulation's ($MIN_WORK_PER_THREAD_HESSIAN for `:hessian`, $MIN_WORK_PER_THREAD_JACOBIAN for `:jacobian`).
 
 `workspace` is one of:
@@ -181,7 +218,9 @@ function SecondOrderOptimization.optimize!(model::Model, options::OptimizationOp
     # `withoptimvars` turns into a constant: Julia does not specialize this body on a function or a `Type` it only passes
     # on, and the setup built below is inferred only when the types of both are known
     checkkeywords(formulation, reduction, storage, precision)
+    checkprojectsolver(formulation, reduction, options)
     keywords = (; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, precision = precision::DataType)
+    reduction === :project && (keywords = (; keywords..., projectoptions = options)) # the re-solves' options (item 10, D11)
     workspace isa ModelWorkspace && return optimize_cached!(model, options, formulation, keywords, callback, workspace)
     run = RunSetup(model, options, callback, workspace)
     formulation === :jacobian && return withjacobiansetup(run, model, keywords)
@@ -209,7 +248,9 @@ function NLLSModel.ModelWorkspace(model::Model, options::OptimizationOptions=Opt
         min_work::Integer=(formulation === :jacobian ? MIN_WORK_PER_THREAD_JACOBIAN : MIN_WORK_PER_THREAD_HESSIAN),
         min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64)
     checkkeywords(formulation, reduction, storage, precision)
+    checkprojectsolver(formulation, reduction, options)
     keywords = (; unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, precision)
+    reduction === :project && (keywords = (; keywords..., projectoptions = options))
     return typedworkspace(model, newsetup(model, formulation, keywords), options, NLLSModel.setupkey(model, keykeywords(formulation, keywords)))
 end
 function typedworkspace(model::Model, s::ModelSetup, options, key)
@@ -276,22 +317,237 @@ function SecondOrderOptimization.optimize(model::Model, rec::OptimizationRecomme
     return copied, result
 end
 
+# reduction = :project (variable projection, improvements.md item 10). The optimizer sees a problem in the retained
+# variables only. At each point it evaluates, the eliminated variables are re-solved to convergence with the retained ones
+# held (`optimizesingles!`, threaded where it is), starting from the base set (where they were at the last accepted step);
+# the result is the working set, tagged with the point it was solved at. `f` always re-solves; `fdf!` re-solves only if
+# it is not called at the tagged point. The linearization is that of every unfixed variable at the tagged point, reduced
+# to the retained variables with the eliminated blocks undamped, each eliminated variable as soon as its costs are
+# assembled (immediate reduction, NLLSModel's src/immediatereduction.jl, and src/immediatejacobian.jl on the Jacobian path,
+# where `fdf!` is `resjac!` and gives a triangular factor of the reduced Jacobian): no block is kept per eliminated variable. The
+# optimizer damps the reduced system, so the retained variables only. The
+# callback the optimizer calls after each accepted step copies the working set to the base set (a rejected trial leaves
+# the base set as it was); `syncvars!` writes the retained solution and its eliminated values into the model.
+mutable struct ProjectedProblem{M, FF, SY, X}
+    model::M
+    retained::Vector{Int}
+    eliminated::Vector{Int}
+    ffull::FF                  # the cost of every unfixed variable
+    systems::SY                # the immediate reduction's systems, one per thread (NLLSModel's src/immediatereduction.jl)
+    plan::NLLSModel.ImmediatePlan
+    eranges::Vector{UnitRange{Int}} # each thread's eliminated blocks
+    xfull::X                   # every unfixed variable: the retained ones, then the eliminated ones
+    base::X                    # the eliminated variables at the last accepted step (the first length(eliminated) entries)
+    work::X                    # the eliminated variables re-solved at `tag`
+    tag::X                     # the retained variables `work` was solved at
+    tagvalid::Bool
+    options::OptimizationOptions # the re-solves' options
+    numthreads::Int
+    innersolves::Int           # linear solves and iterations of the re-solves, summed (for measurement)
+    inneriterations::Int
+end
+
+# The re-solves' options: the caller's. On the Jacobian path its linear solver is one for the reduced Jacobian, and the
+# re-solves, each a small Hessian system, choose their own.
+resolveoptions(::Vector{<:NLLSModel.ImmediateSchurSystem}, o::OptimizationOptions) = o
+resolveoptions(::Vector{<:NLLSModel.ImmediateQRSystem}, o::OptimizationOptions) = OptimizationOptions(o.reldcost, o.absdcost,
+    o.dstep, o.gtol, o.maxstall, o.stalltol, o.maxiters, o.maxtime, o.iterator, static(:auto), o.callbackchangesstate, o.collectstats)
+
+copyvar(x) = ismutablevar(x) ? copy(x) : x
+# A copy of a vector of variables, of the same element type
+copyvars(v::AbstractVector) = (w = similar(v); for i in eachindex(v); w[i] = copyvar(v[i]); end; w)
+
+function NLLSModel.projectsetup(k, model::Model, unfixed, numthreads::StaticInt, max_dense_bytes::Int, min_work::Integer,
+        min_work_cost::Integer, ::Type{T}, projectoptions, formulation::StaticSymbol{FM}) where {T, FM}
+    partition = NLLSModel.partition_schur_problem(model, unfixed, true)
+    # The block order of :eliminate's Schur layout (BlockLinearSystems' `blockorder`), so that both see the retained
+    # variables in the same order
+    structure = NLLSModel.BlockLinearSystems.SchurStructure(partition.blocksizes, partition.rowblocks;
+        eliminated = partition.eliminated)
+    order = partition.unfixed_raw[NLLSModel.BlockLinearSystems.blockorder(structure)]
+    nrb = count(.!partition.eliminated)
+    structure = nothing
+    retained = order[1:nrb]
+    eliminated = order[nrb + 1:end]
+    neb = length(eliminated)
+    rdims = [Int(dynamic(nvars(model.variables[i]))) for i in retained]
+    edims = [Int(dynamic(nvars(model.variables[i]))) for i in eliminated]
+    nr = sum(rdims)
+    jacobian = FM === :jacobian
+    NLLSModel.check_densefits(jacobian ? "reduced Jacobian factor" : "reduced Hessian", nr + jacobian, nr, max_dense_bytes, "raise max_dense_bytes, or use reduction = :eliminate", T)
+    blockindices = zeros(UInt, length(model.variables))
+    for (b, v) in enumerate(order)
+        blockindices[v] = b
+    end
+    plan = NLLSModel.ImmediatePlan(model, blockindices, nrb, neb)  # sorts the model's cost vectors
+    work = NLLSModel.workestimates(model, order)
+    n = NLLSModel.threadcount(jacobian ? work.jacobianfill : work.hessianfill, min_work, dynamic(numthreads), neb)
+    dmax = maximum(edims; init = 1)
+    sys = jacobian ? NLLSModel.ImmediateQRSystem{T}(model, plan, rdims, dmax) :
+        NLLSModel.ImmediateSchurSystem{T}(blockindices, rdims, dmax, length(values(model.costs)))
+    systems = [sys; [NLLSModel.immediatecopy(sys) for _ in 2:n]]
+    ffull = NLLSModel.MultiVarCostFunc(model, order, numthreads, min_work_cost)
+    xr = model.variables[retained]
+    xe = model.variables[eliminated]
+    p = ProjectedProblem(model, retained, eliminated, ffull, systems, plan, NLLSModel.immediate_ranges(model, plan, n),
+        model.variables[order], copyvars(xe), copyvars(xe), copyvars(xr), false,
+        resolveoptions(systems, something(projectoptions, OptimizationOptions())), Int(dynamic(numthreads)), 0, 0)
+    return k(p, p, xr, zeros(T, nr + jacobian, nr))
+end
+
+# The eliminated variables re-solved at the retained ones `x`, from the base set: the working set, tagged `x`
+function resolve!(p::ProjectedProblem, x)
+    vars = p.model.variables
+    @inbounds for k in eachindex(p.retained)
+        vars[p.retained[k]] = copyvar(x[k])
+    end
+    @inbounds for k in eachindex(p.eliminated)
+        vars[p.eliminated[k]] = copyvar(p.base[k])
+    end
+    r = NLLSModel.optimizesingles!(p.model, p.options, p.eliminated; precision = eltype(p.systems[1].E), numthreads = p.numthreads)
+    p.innersolves += r.linearsolves
+    p.inneriterations += r.niterations
+    @inbounds for k in eachindex(p.eliminated)
+        p.work[k] = copyvar(vars[p.eliminated[k]])
+    end
+    @inbounds for k in eachindex(p.retained)
+        p.tag[k] = copyvar(x[k])
+    end
+    p.tagvalid = true
+    return p
+end
+iscurrent(p::ProjectedProblem, x) = p.tagvalid && all(k -> @inbounds(p.tag[k] == x[k]), eachindex(p.tag))
+# Every unfixed variable at the tagged point, in the layout order
+function fillfull!(p::ProjectedProblem)
+    nrb = length(p.retained)
+    @inbounds for k in eachindex(p.retained)
+        p.xfull[k] = copyvar(p.tag[k])
+    end
+    @inbounds for k in eachindex(p.eliminated)
+        p.xfull[nrb + k] = copyvar(p.work[k])
+    end
+    return p.xfull
+end
+
+# The cost at `x`: the least over the eliminated variables, found by re-solving them
+(p::ProjectedProblem)(x) = (resolve!(p, x); p.ffull(fillfull!(p)))
+# The gradient and Hessian of the problem in the retained variables at `x` (on the Jacobian path the residual and
+# Jacobian, as a triangular factor): the reduction of the full ones, at the working set (re-solved first if `x` is not
+# where it was solved), by immediate reduction
+function (p::ProjectedProblem)(g, H, x)
+    iscurrent(p, x) || resolve!(p, x)
+    writepoint!(p)
+    c = NLLSModel.immediate_linearize!(p.systems, p.plan, p.model.variables, p.model.costs, p.eranges)
+    isnan(c) && throw(ArgumentError("reduction = :project: an eliminated variable's Hessian block is singular at the re-solved point, so the problem in the retained variables has no Hessian there; use reduction = :eliminate."))
+    NLLSModel.immediate_output!(g, H, p.systems[1])
+    return c
+end
+
+# After an accepted step (the optimizer calls its callback once per iteration, at the point it moves to): the working set
+# becomes the base set, and the model holds the point, for a caller's callback that reads it
+struct ProjectCallback{CB, P}
+    callback::CB
+    p::P
+end
+function (c::ProjectCallback)(cost, x, data, iteratedata)
+    p = c.p
+    iscurrent(p, x) || resolve!(p, x)
+    @inbounds for k in eachindex(p.eliminated)
+        p.base[k] = copyvar(p.work[k])
+    end
+    writepoint!(p)
+    return c.callback(cost, x, data, iteratedata)
+end
+function writepoint!(p::ProjectedProblem)
+    vars = p.model.variables
+    @inbounds for k in eachindex(p.retained)
+        vars[p.retained[k]] = copyvar(p.tag[k])
+    end
+    @inbounds for k in eachindex(p.eliminated)
+        vars[p.eliminated[k]] = copyvar(p.work[k])
+    end
+    return p
+end
+# The callback a solve passes to the optimizer: the caller's, wrapped for a projected problem, whose re-solves take the
+# call's options
+projectcallback(callback, f, options) = callback
+function projectcallback(callback, p::ProjectedProblem, options)
+    p.options = resolveoptions(p.systems, options)
+    return ProjectCallback(callback, p)
+end
+
+function OptimizationVariableInterface.syncvars!(model::Model, p::ProjectedProblem, x)
+    iscurrent(p, x) || resolve!(p, x)
+    writepoint!(p)
+    return model
+end
+# The start point of a stored setup: the retained variables and the base set from the model as it is now
+function startpoint!(x0, p::ProjectedProblem, model::Model)
+    @inbounds for k in eachindex(p.retained)
+        x0[k] = copyvar(model.variables[p.retained[k]])
+    end
+    @inbounds for k in eachindex(p.eliminated)
+        p.base[k] = copyvar(model.variables[p.eliminated[k]])
+    end
+    p.tagvalid = false
+    return x0
+end
+
 # optimizesingles! (NLLSsolver D6): each named variable optimized on its own, the others fixed. The variables are taken in
 # runs of one type and size; a run's setup (its linear system and the optimizer's workspace) is built for its first
-# variable and retargeted to each of the others, so a run builds one system, whatever its length.
+# variable and retargeted to each of the others, so a run builds one system, whatever its length. On several threads
+# (improvements.md item 35) a run is split into contiguous chunks, each with a setup of its own (NLLSModel's
+# src/singlesthreading.jl), unless some cost depends on two of the named variables: then the whole call is serial.
 function NLLSModel.optimizesingles!(model::Model{VT, CT}, options::OptimizationOptions, variables::Union{Type, AbstractVector{<:Integer}};
-        precision::Type=Float64, max_dense_bytes::Integer=MAX_DENSE_BYTES) where {VT, CT}
+        precision::Type=Float64, max_dense_bytes::Integer=MAX_DENSE_BYTES, numthreads=StaticInt(Threads.nthreads())) where {VT, CT}
     NLLSModel.check_precision(precision)
     indices = NLLSModel.singlesindices(model, variables)
     result = emptyresult(options)
     isempty(indices) && return result
     costsof = NLLSModel.costsbyvariable(model)
+    nthreads = Int(dynamic(numthreads))
+    nthreads > 1 && NLLSModel.singlesshared(model, indices) && (nthreads = 1)
     sub = Model{VT, CT}(model.variables) # Shares the variables with the model; the costs of one variable at a time
     for run in NLLSModel.singlesruns(model, indices)
-        result = optimizerun!(sub, model, options, run, costsof, precision, Int(max_dense_bytes), result)
+        ntasks = nthreads > 1 ? NLLSModel.singlestasks(NLLSModel.singleswork(model, run, costsof), nthreads, length(run)) : 1
+        if ntasks <= 1
+            result = optimizerun!(sub, model, options, run, costsof, precision, Int(max_dense_bytes), result)
+        else
+            result += threadedrun!(model, options, run, costsof, precision, Int(max_dense_bytes), ntasks)
+        end
     end
     return result
 end
+
+# One task's chunk of a threaded run: a sub-model, linear system and workspace of its own
+struct SinglesChunk{M, O, C, P}
+    model::M
+    options::O
+    costsof::C
+    precision::P
+    max_dense_bytes::Int
+end
+function (s::SinglesChunk)(chunk)
+    sub = submodel(s.model)
+    return optimizerun!(sub, s.model, s.options, chunk, s.costsof, s.precision, s.max_dense_bytes, emptyresult(s.options))
+end
+submodel(model::Model{VT, CT}) where {VT, CT} = Model{VT, CT}(model.variables)
+
+# A threaded run: the tasks' results summed in task order, the run's total time its elapsed (wall-clock) time; the other
+# times stay summed over the variables
+function threadedrun!(model::Model, options, run, costsof, precision, max_dense_bytes::Int, ntasks::Int)
+    t0 = time_ns()
+    results = Vector{OptimizationResult}(undef, ntasks)
+    NLLSModel.singles_threaded!(SinglesChunk(model, options, costsof, precision, max_dense_bytes), run, results)
+    r = results[1]
+    for t in 2:ntasks
+        r += results[t]
+    end
+    return withtimetotal(r, time_ns() - t0)
+end
+withtimetotal(r::OptimizationResult, t::Integer) = OptimizationResult(r.startcost, r.bestcost, UInt64(t), r.timeinit, r.timecost,
+    r.timegradient, r.timesolver, r.niterations, r.costcomputations, r.gradientcomputations, r.linearsolves, r.termination,
+    r.iterator, r.initallocations, r.initallocated, r.optimizeallocations, r.optimizeallocated)
 
 # The identity of `+` on results: what a call that optimizes no variable returns
 emptyresult(options::OptimizationOptions) = OptimizationResult(0.0, 0.0, UInt64(0), UInt64(0), UInt64(0), UInt64(0), UInt64(0),
@@ -303,14 +559,14 @@ function optimizerun!(sub::Model, model::Model, options, run, costsof, precision
     first_ = first(run)
     subproblem!(sub, model, NLLSModel.costsof(costsof, first_))
     f, fdf!, x0, H = optimvars(sub; unfixed=first_, numthreads=StaticInt(1), max_dense_bytes, precision)
-    workspace = OptimizationWorkspace(x0, HessianObjective(f, hessianlinearization(fdf!); H), options)
+    workspace = OptimizationWorkspace(x0, HessianObjective(hessiancost(f, fdf!), hessianlinearization(fdf!); H), options)
     return optimizerun!(sub, model, options, run, costsof, f, fdf!, x0, H, workspace, result)
 end
 function optimizerun!(sub::Model, model::Model, options, run, costsof, f, fdf!, x0::X, H, workspace, result) where X
     for i in run
         subproblem!(sub, model, NLLSModel.costsof(costsof, i))
         fi, fdfi! = NLLSModel.retarget(f, sub, i), NLLSModel.retarget(fdf!, i)
-        obj = HessianObjective(fi, hessianlinearization(fdfi!); H)
+        obj = HessianObjective(hessiancost(fi, fdfi!), hessianlinearization(fdfi!); H)
         xi = @inbounds(sub.variables[i])::X
         if ismutablevar(xi)
             r = SecondOrderOptimization.optimize!(xi, obj, options; workspace)

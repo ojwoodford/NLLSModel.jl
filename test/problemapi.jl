@@ -106,7 +106,7 @@ end
 
 @testset "input checks throw ArgumentError, naming the type (AN8)" begin
     msg(f) = try f(); "no error" catch e; e isa ArgumentError ? e.msg : "not an ArgumentError: $(typeof(e))" end
-    for (K, text) in ((:ndeps, "ndeps()"), (:varindices, "varindices()"), (:getvars, "getvars"), (:nres, "nres()"))
+    for (K, text) in ((:ndeps, "ndeps()"), (:varindices, "varindices()"), (:vartypes, "vartypes"), (:nres, "nres()"))
         problem = Model(Float64, BadRes{K})
         NLLSModel.addvariable!(problem, 1.0)
         m = msg(() -> NLLSModel.addcost!(problem, BadRes{K}()))

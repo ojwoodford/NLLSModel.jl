@@ -82,8 +82,17 @@ end
 # ---- one cost: the counterparts of costgradhess! and gradhesshelper!, returning (cost, sum)
 @inline function foldcost(acc, ls, vars, cost)
     blockind = getoffsets(cost, ls)
-    return foldhelper(acc, cost, getvars(cost, vars), computevarflags(blockind))
+    return foldhelper(acc, cost, costvars(cost, vars), computevarflags(blockind))
 end
+# With the variable held out of the vector (src/costvars.jl): one branch per position of the variable in the cost's
+# tuple, where the flags (one bit, that position's) and the tuple are constants of the branch
+@inline function foldcost(acc::S, ls, held::HeldVars, cost) where S
+    position = heldposition(varindices(cost), held.unfixed)
+    return dispatchposition(bindleadingargs(heldfoldhelper, acc, cost, held), cost, position)::Tuple{Float64, S}
+end
+@inline heldfoldhelper(acc, cost, held, position::StaticInt{P}) where P =
+    foldhelper(acc, cost, costvars(cost, held, position), StaticInt{1 << (P - 1)}())
+@noinline heldfoldhelper(acc, cost, held, ::StaticInt{0}) = foldhelper(acc, cost, costvars(cost, held.vars), static(0))
 @inline function foldhelper(acc::S, cost, vars, varflags::StaticInt) where S
     # The result handed over whole, as in gradhesshelper!: where it is not inferred, one dispatch on the concrete tuple
     return foldresult(acc, computecostgradhess(varflags, cost, vars...))::Tuple{Float64, S}

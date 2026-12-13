@@ -38,10 +38,25 @@ fixture("allocations", "staticfold")
         # The value form (improvements.md item 19, stage 3): the same fold, its values returned and nothing written
         vf = NLLSModel.SingleVarValueFold(fdf!)
         cv, gv, Hv = vf(x0)
-        @test cv === c && gv isa SVector{N, Float64} && gv == g
-        @test Hv isa SHermitianCompact{N, T} && Hv == H
+        # g and H to a few ulp, not bit for bit: since item 34 the value form holds the point out of the model, so it is
+        # compiled to a different shape from the storing path, and a residual's muladds may be fused differently (on
+        # Julia 1.10 one Hessian here differs in its last bits)
+        @test cv === c && gv isa SVector{N, Float64} && isapprox(gv, g; rtol=1e-13)
+        @test Hv isa SHermitianCompact{N, T} && isapprox(Hv, H; rtol=1e-13)
         @test (@inferred vf(x0)) === (cv, gv, Hv)
         noalloc && @test allocs_warm(vf, x0) == 0
+        # The variable held out of the model (improvements.md item 34): at another point the value form and its cost
+        # return what the storing path returns there, and write nothing to the model
+        heldcheck(model, unfixed, T, noalloc)
+    end
+
+    @testset "held out: $K dependencies, variable $u unfixed, $T" for K in 2:6, u in 1:K, T in (Float64, Float32)
+        # Variable u is at every position of the costs' tuples in turn; above five dependencies too
+        heldcheck(depsmodel(K, 2K)[1], u, T, true)
+    end
+    @testset "held out: a cost that does not depend on the variable" begin
+        model, unfixed = nounfixedmodel()
+        @test_logs (:warn, r"all variables are fixed") match_mode=:any heldcheck(model, unfixed, Float64, false)
     end
 
     @testset "kinds of per-cost Hessian" begin

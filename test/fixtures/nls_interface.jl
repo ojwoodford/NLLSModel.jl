@@ -8,7 +8,7 @@ struct TestRosenbrock1 <: AbstractResidual end
 NLLSModel.ndeps(::TestRosenbrock1) = static(1)
 NLLSModel.nres(::TestRosenbrock1) = static(1)
 NLLSModel.varindices(::TestRosenbrock1) = SVector(1)
-NLLSModel.getvars(::TestRosenbrock1, vars::AbstractVector) = (vars[1]::SVector{2, Float64},)
+NLLSModel.vartypes(::Type{<:TestRosenbrock1}) = Tuple{SVector{2, Float64}}
 NLLSModel.computeresidual(::TestRosenbrock1, x) = SVector(1.0 - x[1])
 Base.eltype(::TestRosenbrock1) = Float64
 
@@ -16,7 +16,7 @@ struct TestRosenbrock2 <: AbstractResidual end
 NLLSModel.ndeps(::TestRosenbrock2) = static(1)
 NLLSModel.nres(::TestRosenbrock2) = static(1)
 NLLSModel.varindices(::TestRosenbrock2) = SVector(1)
-NLLSModel.getvars(::TestRosenbrock2, vars::AbstractVector) = (vars[1]::SVector{2, Float64},)
+NLLSModel.vartypes(::Type{<:TestRosenbrock2}) = Tuple{SVector{2, Float64}}
 NLLSModel.computeresidual(::TestRosenbrock2, x) = SVector(10.0 * (x[2] - x[1]^2))
 Base.eltype(::TestRosenbrock2) = Float64
 
@@ -25,7 +25,7 @@ struct MultiDimRes <: AbstractResidual end
 NLLSModel.ndeps(::MultiDimRes) = static(1)
 NLLSModel.nres(::MultiDimRes) = static(2)
 NLLSModel.varindices(::MultiDimRes) = SVector(1)
-NLLSModel.getvars(::MultiDimRes, vars::AbstractVector) = (vars[1]::SVector{2, Float64},)
+NLLSModel.vartypes(::Type{<:MultiDimRes}) = Tuple{SVector{2, Float64}}
 NLLSModel.computeresidual(::MultiDimRes, x) = SVector(x[1] - 2.0, 2.0 * x[2] - 4.0)
 Base.eltype(::MultiDimRes) = Float64
 
@@ -34,7 +34,7 @@ struct ScalarVarIndRes <: AbstractResidual end
 NLLSModel.ndeps(::ScalarVarIndRes) = static(1)
 NLLSModel.nres(::ScalarVarIndRes) = static(1)
 NLLSModel.varindices(::ScalarVarIndRes) = 1
-NLLSModel.getvars(::ScalarVarIndRes, vars::AbstractVector) = (vars[1]::Float64,)
+NLLSModel.vartypes(::Type{<:ScalarVarIndRes}) = Tuple{Float64}
 NLLSModel.computeresidual(::ScalarVarIndRes, x) = SVector(x - 3.0)
 Base.eltype(::ScalarVarIndRes) = Float64
 
@@ -48,7 +48,7 @@ TestPairDiff(i, j) = TestPairDiff(i, j, 1.0)
 NLLSModel.ndeps(::TestPairDiff) = static(2)
 NLLSModel.nres(::TestPairDiff) = static(1)
 NLLSModel.varindices(r::TestPairDiff) = SVector(r.i, r.j)
-NLLSModel.getvars(r::TestPairDiff, vars::AbstractVector) = (vars[r.i]::SVector{1, Float64}, vars[r.j]::SVector{1, Float64})
+NLLSModel.vartypes(::Type{<:TestPairDiff}) = Tuple{SVector{1, Float64}, SVector{1, Float64}}
 NLLSModel.computeresidual(r::TestPairDiff, xi, xj) = SVector(xi[1] - xj[1] - r.val)
 Base.eltype(::TestPairDiff) = Float64
 
@@ -59,7 +59,7 @@ end
 NLLSModel.ndeps(::DynamicRes) = static(1)
 NLLSModel.nres(d::DynamicRes) = d.dim
 NLLSModel.varindices(::DynamicRes) = SVector(1)
-NLLSModel.getvars(::DynamicRes, vars::AbstractVector) = (vars[1]::Vector{Float64},)
+NLLSModel.vartypes(::Type{<:DynamicRes}) = Tuple{Vector{Float64}}
 NLLSModel.computeresidual(d::DynamicRes, x) = x .- 2.0
 Base.eltype(::DynamicRes) = Float64
 
@@ -70,7 +70,7 @@ end
 NLLSModel.ndeps(::NonFiniteRes) = static(1)
 NLLSModel.nres(::NonFiniteRes) = static(1)
 NLLSModel.varindices(::NonFiniteRes) = SVector(1)
-NLLSModel.getvars(::NonFiniteRes, vars::AbstractVector) = (vars[1]::SVector{1, Float64},)
+NLLSModel.vartypes(::Type{<:NonFiniteRes}) = Tuple{SVector{1, Float64}}
 function NLLSModel.computeresidual(r::NonFiniteRes, x)
     if r.mode === :overflow
         return SVector(1e200 * x[1])
@@ -120,7 +120,7 @@ end
 NLLSModel.ndeps(::EuclidRes) = static(1)
 NLLSModel.nres(::EuclidRes) = static(1)
 NLLSModel.varindices(r::EuclidRes) = r.i
-NLLSModel.getvars(r::EuclidRes, vars::AbstractVector) = (vars[r.i],)
+NLLSModel.vartypes(::Type{<:EuclidRes}) = Tuple{Any}
 NLLSModel.computeresidual(::EuclidRes, x) = SVector(sum(x))
 Base.eltype(::EuclidRes) = Float64
 struct AngleRes <: AbstractResidual
@@ -129,7 +129,7 @@ end
 NLLSModel.ndeps(::AngleRes) = static(1)
 NLLSModel.nres(::AngleRes) = static(1)
 NLLSModel.varindices(r::AngleRes) = r.i
-NLLSModel.getvars(r::AngleRes, vars::AbstractVector) = (vars[r.i]::WrappedAngle,)
+NLLSModel.vartypes(::Type{<:AngleRes}) = Tuple{WrappedAngle}
 NLLSModel.computeresidual(::AngleRes, x) = SVector(x.θ)
 Base.eltype(::AngleRes) = Float64
 
@@ -140,7 +140,7 @@ end
 NLLSModel.ndeps(r::RobustWrapper) = ndeps(r.res)
 NLLSModel.nres(r::RobustWrapper) = nres(r.res)
 NLLSModel.varindices(r::RobustWrapper) = varindices(r.res)
-NLLSModel.getvars(r::RobustWrapper, vars::AbstractVector) = getvars(r.res, vars)
+NLLSModel.vartypes(::Type{RobustWrapper{R, K}}) where {R, K} = vartypes(R)
 NLLSModel.computeresidual(r::RobustWrapper, args...) = computeresidual(r.res, args...)
 NLLSModel.robustkernel(r::RobustWrapper) = r.kernel
 Base.eltype(r::RobustWrapper) = eltype(r.res)
@@ -163,7 +163,7 @@ end
 NLLSModel.ndeps(::TestAdaptiveRes) = static(2)
 NLLSModel.nres(::TestAdaptiveRes) = static(1)
 NLLSModel.varindices(r::TestAdaptiveRes) = r.varind
-NLLSModel.getvars(r::TestAdaptiveRes, vars::Vector) = (vars[r.varind[1]]::ContaminatedGaussian{Float64, 1}, vars[r.varind[2]]::Float64)
+NLLSModel.vartypes(::Type{<:TestAdaptiveRes}) = Tuple{ContaminatedGaussian{Float64, 1}, Float64}
 NLLSModel.computeresidual(::TestAdaptiveRes, x) = SVector(x - 1.0)
 Base.eltype(::TestAdaptiveRes) = Float64
 
@@ -193,7 +193,7 @@ end
 NLLSModel.ndeps(r::CountedNLS) = NLLSModel.ndeps(r.c)
 NLLSModel.nres(r::CountedNLS) = NLLSModel.nres(r.c)
 NLLSModel.varindices(r::CountedNLS) = NLLSModel.varindices(r.c)
-NLLSModel.getvars(r::CountedNLS, vars::AbstractVector) = NLLSModel.getvars(r.c, vars)
+NLLSModel.vartypes(::Type{CountedNLS{C}}) where C = NLLSModel.vartypes(C)
 NLLSModel.computeresidual(r::CountedNLS, args...) = (NLS_EVALS[] += 1; NLLSModel.computeresidual(r.c, args...))
 Base.eltype(::CountedNLS) = Float64
 
@@ -214,6 +214,6 @@ end
 NLLSModel.ndeps(::MutableIdxRes) = static(2)
 NLLSModel.nres(::MutableIdxRes) = static(1)
 NLLSModel.varindices(r::MutableIdxRes) = SVector(r.idx[1], r.idx[2])
-NLLSModel.getvars(r::MutableIdxRes, vars::AbstractVector) = (vars[r.idx[1]]::Float64, vars[r.idx[2]]::Float64)
+NLLSModel.vartypes(::Type{<:MutableIdxRes}) = Tuple{Float64, Float64}
 NLLSModel.computeresidual(::MutableIdxRes, a, b) = SVector(a - b)
 Base.eltype(::MutableIdxRes) = Float64

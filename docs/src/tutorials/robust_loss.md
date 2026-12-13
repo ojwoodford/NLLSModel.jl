@@ -38,7 +38,7 @@ end
 NLLSModel.ndeps(::RobustPointResidual) = static(1)
 NLLSModel.nres(::RobustPointResidual) = static(2)
 NLLSModel.varindices(r::RobustPointResidual) = SVector(r.varind)
-NLLSModel.getvars(r::RobustPointResidual, vars::Vector) = (vars[r.varind]::SVector{2, Float64},)
+NLLSModel.vartypes(::Type{<:RobustPointResidual}) = Tuple{SVector{2, Float64}}
 NLLSModel.computeresidual(r::RobustPointResidual, x) = x - r.target
 NLLSModel.robustkernel(r::RobustPointResidual) = r.kernel
 Base.eltype(::RobustPointResidual) = Float64
@@ -87,7 +87,7 @@ end
 NLLSModel.ndeps(::MeanResidual) = static(2)
 NLLSModel.nres(::MeanResidual) = static(2)
 NLLSModel.varindices(::MeanResidual) = SVector(1, 2)
-NLLSModel.getvars(::MeanResidual{K}, vars::Vector) where K = (vars[1]::K, vars[2]::SVector{2, Float64})
+NLLSModel.vartypes(::Type{<:MeanResidual{K}}) where K = Tuple{K, SVector{2, Float64}}
 NLLSModel.computeresidual(r::MeanResidual, x) = x - r.y
 Base.eltype(::MeanResidual) = Float64
 
@@ -134,11 +134,11 @@ println(model.variables[2]) # [0.9936037935498518, -0.9505227122229205]
 
 **The outlier volume.** `GaussianPlusUniform`'s `volume`, `A`, is the volume of the region the outliers can fall in,
 in the units of the residual. It is supplied, not optimized, and need not be accurate. When residuals differ, each can
-hand over a volume of its own: return [`withlogvolume`](@ref)`(kernel, ℓᵢ)` from `getvars` (an adaptive kernel) or
-from `robustkernel` (a fixed one), with `ℓᵢ = log Aᵢ`. For a residual whitened by a covariance `Σᵢ` (`rᵢ = Lᵢ⁻¹ eᵢ`
+hand over a volume of its own: return [`withlogvolume`](@ref)`(kernel, ℓᵢ)` from [`adaptivekernel`](@ref) (an adaptive
+kernel) or from `robustkernel` (a fixed one), with `ℓᵢ = log Aᵢ`. For a residual whitened by a covariance `Σᵢ` (`rᵢ = Lᵢ⁻¹ eᵢ`
 with `Σᵢ = Lᵢ Lᵢᵀ`), a region of volume `A` in the units of `eᵢ` has volume `A / √det Σᵢ`, so
-`ℓᵢ = log A − ½ log det Σᵢ`. [`optimizerobustifier!`](@ref) reads each residual's `ℓᵢ` from the kernel its `getvars`
-hands over.
+`ℓᵢ = log A − ½ log det Σᵢ`. [`optimizerobustifier!`](@ref) reads each residual's `ℓᵢ` from the kernel its
+`adaptivekernel` hands over.
 
 **Which kernel.** Use `GaussianPlusUniform` where the volume of the outlier region is known, and `ContaminatedGaussian`
 where it is not: its second Gaussian, whose scale is fitted, takes the place of the uniform term.

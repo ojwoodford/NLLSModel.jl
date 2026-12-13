@@ -24,7 +24,7 @@ end
 NLLSModel.ndeps(r::Counted) = NLLSModel.ndeps(r.c)
 NLLSModel.nres(r::Counted) = NLLSModel.nres(r.c)
 NLLSModel.varindices(r::Counted) = NLLSModel.varindices(r.c)
-NLLSModel.getvars(r::Counted, vars::AbstractVector) = NLLSModel.getvars(r.c, vars)
+NLLSModel.vartypes(::Type{Counted{C}}) where C = NLLSModel.vartypes(C)
 NLLSModel.computeresidual(r::Counted, args...) = (Threads.atomic_add!(JACOBIAN_EVALS, 1); NLLSModel.computeresidual(r.c, args...))
 Base.eltype(::Counted) = Float64
 

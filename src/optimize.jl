@@ -71,10 +71,28 @@ end
 struct SingleVarValueFold{G <: SingleVarCostGradHess}
     fdf!::G
 end
+# On one thread the point is not stored in the model: it is held beside the variable vector, and each cost takes it
+# from there (improvements.md item 34). On several threads it is stored, as on the in-place path.
+@inline function (v::SingleVarValueFold{<:SingleVarCostGradHess{<:LinearSystem}})(x)
+    f = v.fdf!
+    return staticfold(f.linsystem, HeldVars(f.problem.variables, x, Int(f.unfixed)), f.problem.costs)
+end
 @inline function (v::SingleVarValueFold)(x)
     f = v.fdf!
     @inbounds f.problem.variables[f.unfixed] = x
     return staticfold(f.linsystem, f.problem.variables, f.problem.costs)
+end
+# The cost that goes with it: the same sum as `SingleVarCostFunc`, the point held out on one thread
+struct SingleVarValueCost{F <: SingleVarCostFunc}
+    f::F
+end
+@inline function (c::SingleVarValueCost)(x)
+    f = c.f
+    if f.nthreads <= 1
+        return sum(bindleadingargs(computecost, HeldVars(f.problem.variables, x, Int(f.unfixed))), f.problem.costs; init=0.0)
+    end
+    @inbounds f.problem.variables[f.unfixed] = x
+    return cost_multithreaded(f.problem.variables, f.problem.costs, f.nthreads)
 end
 
 # Multi-variable objective and gradient/Hessian functors
@@ -241,11 +259,13 @@ optimvars(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads
 # calls dispatched at run time, and allocates no boxes
 function withoptimvars(k, problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction::Symbol=:auto,
         storage::Symbol=:auto, max_dense_bytes::Integer=MAX_DENSE_BYTES, min_work::Integer=MIN_WORK_PER_THREAD_HESSIAN,
-        min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64)
+        min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64, projectoptions=nothing)
     check_reduction(reduction)
     check_storage(storage)
     check_no_blocksparse(storage, "optimvars")
     T = check_precision(precision)
+    reduction === :project && return projectoptimvars(k, problem, convertunfixed(unfixed, problem), static(numthreads), storage,
+        Int(max_dense_bytes), min_work, min_work_cost, T, projectoptions)
     return optimvars_dispatch(k, problem, convertunfixed(unfixed, problem), static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T)
 end
 
@@ -369,6 +389,43 @@ function optimvars_dispatch(k, problem::Model, unfixed::AbstractVector, numthrea
         # A Float64 dense Hessian needs no prototype (the optimizer allocates its own); another precision is carried by one
         return k(f, fdf!, x0, T === Float64 ? nothing : zeros(T, len, len))
     end
+end
+
+# reduction = :project (variable projection, improvements.md item 10): the checks and the partition are here; the problem
+# in the retained variables, which re-solves the eliminated ones, is built by the SecondOrderOptimization extension
+# (`projectsetup`), whose optimizer does the re-solves. `projectoptions` are the `OptimizationOptions` of the re-solves:
+# the caller's, from `optimize!`; `nothing` (from `optimvars`) means the default ones.
+function projectsetup end
+function projectoptimvars(k, problem::Model, unfixed, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int,
+        min_work::Integer, min_work_cost::Integer, ::Type{T}, projectoptions, formulation::StaticSymbol=static(:hessian)) where T
+    isempty(problem.variables) && throw(ArgumentError("The model has no variables"))
+    (unfixed isa Integer || count(unfixed) == 1) && check_single_reduction(:project)
+    storage === :sparse && throw(ArgumentError("reduction = :project builds a dense reduced system: storage = :sparse is not available with it; use :auto or :dense."))
+    isempty(methods(projectsetup)) && throw(ArgumentError("reduction = :project re-solves the eliminated variables with SecondOrderOptimization's optimizer: load it first (using SecondOrderOptimization)."))
+    partition = partition_schur_problem(problem, unfixed, true)
+    check_determined(problem, partition)
+    return projectsetup(k, problem, unfixed, numthreads, max_dense_bytes, min_work, min_work_cost, T, projectoptions, formulation)
+end
+
+# Under :project every eliminated variable is solved on its own, so each must be determined by its costs: at least as many
+# residual rows as dimensions (a cost that is not a residual is taken to determine it). Counted at setup.
+function check_determined(problem::Model, partition)
+    rows = zeros(Int, length(problem.variables))
+    elim = falses(length(problem.variables))
+    for (b, v) in enumerate(partition.unfixed_raw)
+        elim[v] = partition.eliminated[b]
+    end
+    for costvec in values(problem.costs), cost in costvec
+        for v in varindices(cost)
+            elim[v] || continue
+            rows[v] = cost isa AbstractResidual ? rows[v] + Int(dynamic(nres(cost))) : typemax(Int) ÷ 2
+        end
+    end
+    for v in findall(elim)
+        d = Int(dynamic(nvars(problem.variables[v])))
+        rows[v] < d && throw(ArgumentError("reduction = :project: eliminated variable $v ($(typeof(problem.variables[v]))) has $(rows[v]) residual rows for its $d dimensions, so it cannot be solved on its own; add costs for it, fix it, or use reduction = :eliminate."))
+    end
+    return nothing
 end
 
 # optimizesingles!: its methods are in the SecondOrderOptimization extension, which runs the optimizer; what it needs of the

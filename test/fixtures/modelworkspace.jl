@@ -12,7 +12,7 @@ end
 NLLSModel.ndeps(::SLnk) = static(2)
 NLLSModel.nres(::SLnk{N}) where N = static(N)
 NLLSModel.varindices(r::SLnk) = SVector(r.i, r.j)
-NLLSModel.getvars(r::SLnk{N}, vars::AbstractVector) where N = (vars[r.i]::SVector{N, Float64}, vars[r.j]::SVector{N, Float64})
+NLLSModel.vartypes(::Type{<:SLnk{N}}) where N = Tuple{SVector{N, Float64}, SVector{N, Float64}}
 NLLSModel.computeresidual(r::SLnk, a, b) = a - b - r.d
 Base.eltype(::SLnk) = Float64
 
@@ -23,7 +23,7 @@ struct QuartCost <: NLLSModel.AbstractCost
 end
 NLLSModel.ndeps(::QuartCost) = static(1)
 NLLSModel.varindices(c::QuartCost) = c.i
-NLLSModel.getvars(c::QuartCost, vars::AbstractVector) = (vars[c.i]::SVector{2, Float64},)
+NLLSModel.vartypes(::Type{<:QuartCost}) = Tuple{SVector{2, Float64}}
 NLLSModel.computecost(c::QuartCost, x) = sum(abs2, x - c.t) + sum(abs2, abs2.(x - c.t))
 Base.eltype(::QuartCost) = Float64
 

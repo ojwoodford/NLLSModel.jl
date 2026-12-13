@@ -19,7 +19,7 @@ struct Rosenbrock1 <: AbstractResidual end
 NLLSModel.ndeps(::Rosenbrock1) = static(1)
 NLLSModel.nres(::Rosenbrock1) = static(1)
 NLLSModel.varindices(::Rosenbrock1) = SVector(1)
-NLLSModel.getvars(::Rosenbrock1, vars::Vector) = (vars[1]::SVector{2, Float64},)
+NLLSModel.vartypes(::Type{<:Rosenbrock1}) = Tuple{SVector{2, Float64}}
 NLLSModel.computeresidual(::Rosenbrock1, x) = SVector(1.0 - x[1])
 Base.eltype(::Rosenbrock1) = Float64
 
@@ -27,7 +27,7 @@ struct Rosenbrock2 <: AbstractResidual end
 NLLSModel.ndeps(::Rosenbrock2) = static(1)
 NLLSModel.nres(::Rosenbrock2) = static(1)
 NLLSModel.varindices(::Rosenbrock2) = SVector(1)
-NLLSModel.getvars(::Rosenbrock2, vars::Vector) = (vars[1]::SVector{2, Float64},)
+NLLSModel.vartypes(::Type{<:Rosenbrock2}) = Tuple{SVector{2, Float64}}
 NLLSModel.computeresidual(::Rosenbrock2, x) = SVector(10.0 * (x[2] - x[1]^2))
 Base.eltype(::Rosenbrock2) = Float64
 

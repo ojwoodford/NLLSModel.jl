@@ -18,7 +18,12 @@ function cost_range(vars, costlist::AbstractVector, rng::AbstractUnitRange)::Flo
     return tot
 end
 
-@inline computecost(vars::AbstractVector, cost::AbstractCost)::Float64 = computecost(cost, getvars(cost, vars)...)
+@inline computecost(vars::AbstractVector, cost::AbstractCost)::Float64 = computecost(cost, costvars(cost, vars)...)
+# With one variable held out of the vector (src/costvars.jl): its position in the cost's tuple is found by comparing the
+# cost's indices with the variable's, and the tuple is built in the branch for that position
+@inline computecost(held::HeldVars, cost::AbstractCost)::Float64 =
+    dispatchposition(bindleadingargs(heldcost, cost, held), cost, heldposition(varindices(cost), held.unfixed))
+@inline heldcost(cost, held, position::StaticInt) = Float64(computecost(cost, costvars(cost, held, position)...))
 
 function gradhesshelper!(linsystem, cost::AbstractCost, vars, blockind, varflags::StaticInt)::Float64
     # Compute the cost, gradient and Hessian, and add them to the system. The result is handed over whole (a function
@@ -63,7 +68,7 @@ function costgradhess!(linsystem, vars::AbstractVector, cost::AbstractCost)
     blockind = getoffsets(cost, linsystem)
     varflags = computevarflags(blockind)
     # Complete the rest of the computation based on the varflags
-    return gradhesshelper!(linsystem, cost, getvars(cost, vars), blockind, varflags)
+    return gradhesshelper!(linsystem, cost, costvars(cost, vars), blockind, varflags)
 end
 
 function costgradhess_nozero!(linsystem, vars::AbstractVector, costs::CostStruct)::Float64

@@ -17,7 +17,7 @@ end
 NLLSModel.ndeps(::SpyRes) = static(1)
 NLLSModel.nres(::SpyRes) = static(1)
 NLLSModel.varindices(::SpyRes) = 1
-NLLSModel.getvars(::SpyRes, vars::AbstractVector) = (vars[1]::Float64,)
+NLLSModel.vartypes(::Type{<:SpyRes}) = Tuple{Float64}
 function NLLSModel.computeresidual(r::SpyRes, x)
     Threads.threadid() == SPY_CALLER[] || Threads.atomic_add!(SPY_OFFTHREAD, 1)
     return SVector(x - r.t)

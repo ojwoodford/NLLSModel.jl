@@ -17,7 +17,7 @@ end
 NLLSModel.ndeps(::SFScalar) = static(1)
 NLLSModel.nres(::SFScalar) = static(1)
 NLLSModel.varindices(::SFScalar) = 1
-NLLSModel.getvars(::SFScalar{N}, vars::AbstractVector) where N = (vars[1]::SVector{N, Float64},)
+NLLSModel.vartypes(::Type{<:SFScalar{N}}) where N = Tuple{SVector{N, Float64}}
 NLLSModel.robustkernel(r::SFScalar) = r.kernel
 Base.eltype(::SFScalar) = Float64
 NLLSModel.computeresidual(r::SFScalar, x) = 0.5 * sum(abs2, x - r.p) - r.d
@@ -34,7 +34,7 @@ end
 NLLSModel.ndeps(::SFRows) = static(1)
 NLLSModel.nres(::SFRows{N, M}) where {N, M} = static(M)
 NLLSModel.varindices(::SFRows) = 1
-NLLSModel.getvars(::SFRows{N}, vars::AbstractVector) where N = (vars[1]::SVector{N, Float64},)
+NLLSModel.vartypes(::Type{<:SFRows{N}}) where N = Tuple{SVector{N, Float64}}
 NLLSModel.robustkernel(r::SFRows) = r.kernel
 Base.eltype(::SFRows) = Float64
 NLLSModel.computeresidual(r::SFRows{N, M}, x) where {N, M} = r.P * x + SVector{M}(ntuple(k -> 0.1 * sum(abs2, x) - 0.3k, Val(M)))
@@ -51,7 +51,7 @@ end
 NLLSModel.ndeps(::SFAuto) = static(1)
 NLLSModel.nres(::SFAuto{N, M}) where {N, M} = static(M)
 NLLSModel.varindices(::SFAuto) = 1
-NLLSModel.getvars(::SFAuto{N}, vars::AbstractVector) where N = (vars[1]::SVector{N, Float64},)
+NLLSModel.vartypes(::Type{<:SFAuto{N}}) where N = Tuple{SVector{N, Float64}}
 Base.eltype(::SFAuto) = Float64
 NLLSModel.computeresidual(r::SFAuto{N, M}, x) where {N, M} = r.P * x + SVector{M}(ntuple(k -> 0.05 * k * sum(abs2, x), Val(M)))
 
@@ -61,7 +61,7 @@ struct SFCost{N} <: AbstractCost
 end
 NLLSModel.ndeps(::SFCost) = static(1)
 NLLSModel.varindices(::SFCost) = 1
-NLLSModel.getvars(::SFCost{N}, vars::AbstractVector) where N = (vars[1]::SVector{N, Float64},)
+NLLSModel.vartypes(::Type{<:SFCost{N}}) where N = Tuple{SVector{N, Float64}}
 Base.eltype(::SFCost) = Float64
 NLLSModel.computecost(c::SFCost, x) = log1p(0.5 * sum(abs2, x - c.p))
 
@@ -74,7 +74,7 @@ end
 NLLSModel.ndeps(::SFDeps{K}) where K = static(K)
 NLLSModel.nres(::SFDeps) = static(1)
 NLLSModel.varindices(r::SFDeps) = r.vi
-NLLSModel.getvars(r::SFDeps{K, V}, vars::AbstractVector) where {K, V} = ntuple(i -> vars[r.vi[i]]::V, Val(K))
+NLLSModel.vartypes(::Type{SFDeps{K, V}}) where {K, V} = NTuple{K, V}
 Base.eltype(::SFDeps) = Float64
 NLLSModel.computeresidual(r::SFDeps, xs...) = sum(x -> 0.5 * sum(abs2, x), xs) - r.d
 
@@ -88,7 +88,7 @@ NLLSModel.ndeps(::SFAdaptive) = static(2)
 NLLSModel.nres(::SFAdaptive) = static(1)
 NLLSModel.varindices(r::SFAdaptive) = SVector(1, r.vi)
 const SFKernel = typeof(ContaminatedGaussian(0.3, 3.0, 0.7, static(1)))
-NLLSModel.getvars(r::SFAdaptive, vars::AbstractVector) = (vars[1]::SFKernel, vars[r.vi]::SVector{2, Float64})
+NLLSModel.vartypes(::Type{<:SFAdaptive}) = Tuple{SFKernel, SVector{2, Float64}}
 Base.eltype(::SFAdaptive) = Float64
 NLLSModel.computeresidual(r::SFAdaptive, x) = 0.5 * sum(abs2, x - r.p) - 0.4
 
@@ -186,7 +186,37 @@ function kindsof(model, unfixed)
     for v in values(model.costs), cost in v
         vf = NLLSModel.computevarflags(NLLSModel.getoffsets(cost, ls))
         vf == 0 && continue
-        push!(kinds, typeof(NLLSModel.computecostgradhess(static(vf), cost, NLLSModel.getvars(cost, model.variables)...)[3]))
+        push!(kinds, typeof(NLLSModel.computecostgradhess(static(vf), cost, NLLSModel.costvars(cost, model.variables)...)[3]))
     end
     return kinds
+end
+
+# The value form and its cost with the unfixed variable held out of the model (improvements.md item 34), at a point
+# other than the model's: the values of the storing path at that point; the model's variables not written;
+# inferred, and (where `noalloc`) no allocation
+function heldcheck(model, unfixed, ::Type{T}, noalloc) where T
+    u = unfixed === nothing ? 1 : unfixed
+    vars = model.variables
+    f, fdf!, x0, H = optimvars(model; unfixed, numthreads=static(1), precision=T)
+    N = size(H, 1)
+    g = zeros(MVector{N, Float64})
+    vf, vc = NLLSModel.SingleVarValueFold(fdf!), NLLSModel.SingleVarValueCost(f)
+    x1 = OVI.update(x0, fill(0.01, N))
+    before = copy(vars)
+    held = (vc(x1), vf(x1))
+    @test all(i -> vars[i] === before[i], eachindex(vars))
+    @test (@inferred vc(x1)) === held[1]
+    @test (@inferred vf(x1)) === held[2]
+    if noalloc
+        @test allocs_warm(vc, x1) == 0
+        @test allocs_warm(vf, x1) == 0
+    end
+    stored = (f(x1), fdf!(g, H, x1)) # These store x1 in the model
+    @test vars[u] === x1
+    # To a few ulp, not bit for bit: the arithmetic is the same, but the held path is compiled to a different shape, and a
+    # residual's muladds may be fused differently (a scalar variable's Hessian differs in its last bit on Julia 1.13)
+    @test isapprox(held[1], stored[1]; rtol=4 * eps())
+    @test isapprox(held[2][1], stored[2]; rtol=4 * eps()) && isapprox(held[2][2], g; rtol=1e-13) && isapprox(held[2][3], H; rtol=1e-13)
+    vars[u] = x0
+    return nothing
 end

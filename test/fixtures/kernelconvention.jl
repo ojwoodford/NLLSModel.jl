@@ -61,7 +61,7 @@ PairAdaptive{K}(data) where K = PairAdaptive{K}(data, 2)
 NLLSModel.ndeps(::PairAdaptive) = static(2)
 NLLSModel.nres(::PairAdaptive) = static(2)
 NLLSModel.varindices(r::PairAdaptive) = SVector(1, r.varind)
-NLLSModel.getvars(r::PairAdaptive{K}, vars::Vector) where K = (vars[1]::K, vars[r.varind]::SVector{2, Float64})
+NLLSModel.vartypes(::Type{<:PairAdaptive{K}}) where K = Tuple{K, SVector{2, Float64}}
 NLLSModel.computeresidual(r::PairAdaptive, x) = x - r.data
 Base.eltype(::PairAdaptive) = Float64
 
@@ -73,7 +73,7 @@ end
 NLLSModel.ndeps(::PairFixed) = static(1)
 NLLSModel.nres(::PairFixed) = static(2)
 NLLSModel.varindices(::PairFixed) = 1
-NLLSModel.getvars(::PairFixed, vars::Vector) = (vars[1]::SVector{2, Float64},)
+NLLSModel.vartypes(::Type{<:PairFixed}) = Tuple{SVector{2, Float64}}
 NLLSModel.computeresidual(r::PairFixed, x) = x - r.data
 NLLSModel.robustkernel(r::PairFixed) = r.kernel
 Base.eltype(::PairFixed) = Float64
@@ -110,7 +110,7 @@ PairAdaptiveDynamic{K}(data) where K = PairAdaptiveDynamic{K}(data, zeros(2, 3))
 NLLSModel.ndeps(::PairAdaptiveDynamic) = static(2)
 NLLSModel.nres(::PairAdaptiveDynamic) = static(2)
 NLLSModel.varindices(::PairAdaptiveDynamic) = SVector(1, 2)
-NLLSModel.getvars(::PairAdaptiveDynamic{K}, vars::Vector) where K = (vars[1]::K, vars[2]::Vector{Float64})
+NLLSModel.vartypes(::Type{<:PairAdaptiveDynamic{K}}) where K = Tuple{K, Vector{Float64}}
 NLLSModel.computeresidual(r::PairAdaptiveDynamic, x) = SVector(x[1] * x[2], x[3]) - r.data
 function NLLSModel.computeresjac(varflags, r::PairAdaptiveDynamic, x)
     r.jac[1, 1] = x[2]; r.jac[1, 2] = x[1]; r.jac[1, 3] = 0.0
@@ -128,7 +128,7 @@ end
 NLLSModel.ndeps(::PairVolume) = static(1)
 NLLSModel.nres(::PairVolume) = static(2)
 NLLSModel.varindices(::PairVolume) = 1
-NLLSModel.getvars(::PairVolume, vars::Vector) = (vars[1]::SVector{2, Float64},)
+NLLSModel.vartypes(::Type{<:PairVolume}) = Tuple{SVector{2, Float64}}
 NLLSModel.computeresidual(r::PairVolume, x) = x - r.data
 NLLSModel.robustkernel(r::PairVolume) = withlogvolume(r.kernel, r.logvolume)
 Base.eltype(::PairVolume) = Float64
@@ -143,6 +143,6 @@ end
 NLLSModel.ndeps(::VecAdaptive) = static(2)
 NLLSModel.nres(::VecAdaptive{N}) where N = static(N)
 NLLSModel.varindices(::VecAdaptive) = SVector(1, 2)
-NLLSModel.getvars(::VecAdaptive{N, K}, vars::Vector) where {N, K} = (vars[1]::K, vars[2]::SVector{N, Float64})
+NLLSModel.vartypes(::Type{<:VecAdaptive{N, K}}) where {N, K} = Tuple{K, SVector{N, Float64}}
 NLLSModel.computeresidual(r::VecAdaptive, x) = x - r.data
 Base.eltype(::VecAdaptive) = Float64

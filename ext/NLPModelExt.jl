@@ -49,7 +49,7 @@ function NLLSModel.NLPLSModel(problem::Model; unfixed=nothing, numthreads=Static
     NLLSModel.check_reduction(reduction)
     NLLSModel.check_plain_precision(precision, "NLPLSModel")
     NLLSModel.check_no_blocksparse(storage, "NLPLSModel")
-    reduction === :eliminate && throw(ArgumentError("NLPLSModel works on the full system: reduction = :eliminate is not supported; use :auto or :none."))
+    reduction in (:eliminate, :project) && throw(ArgumentError("NLPLSModel works on the full system: reduction = $(repr(reduction)) is not supported; use :auto or :none."))
     conv_unfixed = NLLSModel.convertunfixed(unfixed, problem)
     # The solver's x is the flat vector of the variables' values, and the gradient is with respect to the update's step:
     # the two agree only for variables that pack into a flat vector and update by addition, as on the flat paths

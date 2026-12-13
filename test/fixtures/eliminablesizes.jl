@@ -24,7 +24,7 @@ end
 NLLSModel.ndeps(::SizedPrior) = static(1)
 NLLSModel.nres(::SizedPrior) = static(3)
 NLLSModel.varindices(r::SizedPrior) = r.i
-NLLSModel.getvars(r::SizedPrior, vars::AbstractVector) = (vars[r.i]::SizedPose,)
+NLLSModel.vartypes(::Type{<:SizedPrior}) = Tuple{SizedPose}
 NLLSModel.computeresidual(r::SizedPrior, a) = a - r.t
 Base.eltype(::SizedPrior) = Float64
 
@@ -36,7 +36,7 @@ end
 NLLSModel.ndeps(::SizedLink) = static(2)
 NLLSModel.nres(::SizedLink) = static(3)
 NLLSModel.varindices(r::SizedLink) = SVector(r.i, r.j)
-NLLSModel.getvars(r::SizedLink, vars::AbstractVector) = (vars[r.i]::SizedPose, vars[r.j]::SizedPose)
+NLLSModel.vartypes(::Type{<:SizedLink}) = Tuple{SizedPose, SizedPose}
 NLLSModel.computeresidual(r::SizedLink, a, b) = b - a - r.d
 Base.eltype(::SizedLink) = Float64
 
@@ -50,7 +50,7 @@ end
 NLLSModel.ndeps(::SizedSighting) = static(2)
 NLLSModel.nres(::SizedSighting{N}) where N = static(N)
 NLLSModel.varindices(r::SizedSighting) = SVector(r.i, r.j)
-NLLSModel.getvars(r::SizedSighting{N}, vars::AbstractVector) where N = (vars[r.i]::SizedPose, vars[r.j]::SizedLandmark{N, Float64})
+NLLSModel.vartypes(::Type{<:SizedSighting{N}}) where N = Tuple{SizedPose, SizedLandmark{N, Float64}}
 sizedsighting(w, p, l) = l * (1 + 0.1 * sin(p[3])) - w * p[SOneTo(2)]
 NLLSModel.computeresidual(r::SizedSighting, p, l) = sizedsighting(r.w, p, l.p) - r.z
 Base.eltype(::SizedSighting) = Float64

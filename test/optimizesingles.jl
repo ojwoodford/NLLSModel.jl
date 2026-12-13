@@ -15,7 +15,8 @@ fixture("optimizesingles")
         model = make()
         ref = deepcopy(model)
         order = something(order, findall(v -> v isa SVector{3, Float64}, model.variables))
-        result = optimizesingles!(model, SingleOptions, variables)
+        # On one thread: the threaded call's summed costs may differ in the last bits (optimizesingles_threaded.jl)
+        result = optimizesingles!(model, SingleOptions, variables; numthreads=static(1))
         refresult = singlesloop!(ref, SingleOptions, order)
         @test model.variables == ref.variables
         @test result.startcost == refresult.startcost

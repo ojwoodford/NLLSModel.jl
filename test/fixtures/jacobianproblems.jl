@@ -17,7 +17,7 @@ end
 NLLSModel.ndeps(::TlExp) = static(1)
 NLLSModel.nres(::TlExp) = static(1)
 NLLSModel.varindices(r::TlExp) = r.i
-NLLSModel.getvars(r::TlExp, vars::AbstractVector) = (vars[r.i]::Vector{Float64},)
+NLLSModel.vartypes(::Type{<:TlExp}) = Tuple{Vector{Float64}}
 NLLSModel.computeresidual(r::TlExp, x) = SVector(x[1] * exp(-x[2] * r.t) + x[3] - r.y)
 Base.eltype(::TlExp) = Float64
 
@@ -29,7 +29,7 @@ end
 NLLSModel.ndeps(r::TlRob) = ndeps(r.res)
 NLLSModel.nres(r::TlRob) = nres(r.res)
 NLLSModel.varindices(r::TlRob) = varindices(r.res)
-NLLSModel.getvars(r::TlRob, vars::AbstractVector) = getvars(r.res, vars)
+NLLSModel.vartypes(::Type{TlRob{R, K}}) where {R, K} = vartypes(R)
 NLLSModel.computeresidual(r::TlRob, args...) = computeresidual(r.res, args...)
 NLLSModel.robustkernel(r::TlRob) = r.kernel
 Base.eltype(r::TlRob) = eltype(r.res)
@@ -67,7 +67,7 @@ end
 NLLSModel.ndeps(::TlPt) = static(1)
 NLLSModel.nres(::TlPt) = static(3)
 NLLSModel.varindices(r::TlPt) = r.i
-NLLSModel.getvars(r::TlPt, vars::AbstractVector) = (vars[r.i]::TlRot{Float64},)
+NLLSModel.vartypes(::Type{<:TlPt}) = Tuple{TlRot{Float64}}
 NLLSModel.computeresidual(r::TlPt, v) = v.R * r.p - r.q
 Base.eltype(::TlPt) = Float64
 
@@ -77,7 +77,7 @@ struct TlCost <: NLLSModel.AbstractCost
 end
 NLLSModel.ndeps(::TlCost) = static(1)
 NLLSModel.varindices(c::TlCost) = c.i
-NLLSModel.getvars(c::TlCost, vars::AbstractVector) = (vars[c.i]::Vector{Float64},)
+NLLSModel.vartypes(::Type{<:TlCost}) = Tuple{Vector{Float64}}
 NLLSModel.computecost(::TlCost, x) = sum(abs2, x)
 Base.eltype(::TlCost) = Float64
 
@@ -88,7 +88,7 @@ end
 NLLSModel.ndeps(::TlAdapt) = static(2)
 NLLSModel.nres(::TlAdapt) = static(1)
 NLLSModel.varindices(r::TlAdapt) = r.varind
-NLLSModel.getvars(r::TlAdapt, vars::Vector) = (vars[r.varind[1]]::ContaminatedGaussian{Float64, 1}, vars[r.varind[2]]::Float64)
+NLLSModel.vartypes(::Type{<:TlAdapt}) = Tuple{ContaminatedGaussian{Float64, 1}, Float64}
 NLLSModel.computeresidual(::TlAdapt, x) = SVector(x - 1.0)
 Base.eltype(::TlAdapt) = Float64
 
@@ -170,7 +170,7 @@ end
 NLLSModel.ndeps(::TlNan) = static(1)
 NLLSModel.nres(::TlNan) = static(2)
 NLLSModel.varindices(r::TlNan) = r.i
-NLLSModel.getvars(r::TlNan, vars::AbstractVector) = (vars[r.i]::Vector{Float64},)
+NLLSModel.vartypes(::Type{<:TlNan}) = Tuple{Vector{Float64}}
 NLLSModel.computeresidual(::TlNan, x) = x[1] > 5 ? SVector(NaN, x[2]) : SVector(x[1] - 1, x[2] + x[1])
 Base.eltype(::TlNan) = Float64
 
@@ -187,7 +187,7 @@ TlHand(meas, n, kernel, i) = TlHand(meas, zeros(length(meas)), zeros(length(meas
 NLLSModel.ndeps(::TlHand) = static(1)
 NLLSModel.nres(r::TlHand) = length(r.meas)
 NLLSModel.varindices(r::TlHand) = r.i
-NLLSModel.getvars(r::TlHand, vars::AbstractVector) = (vars[r.i]::Vector{Float64},)
+NLLSModel.vartypes(::Type{<:TlHand}) = Tuple{Vector{Float64}}
 NLLSModel.robustkernel(r::TlHand) = r.kernel
 Base.eltype(::TlHand) = Float64
 function NLLSModel.computeresidual(r::TlHand, x)

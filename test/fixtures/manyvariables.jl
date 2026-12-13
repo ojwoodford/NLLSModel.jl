@@ -9,7 +9,7 @@ end
 NLLSModel.ndeps(::ManyPrior) = static(1)
 NLLSModel.nres(::ManyPrior) = static(2)
 NLLSModel.varindices(r::ManyPrior) = r.i
-NLLSModel.getvars(r::ManyPrior{V}, vars::AbstractVector) where V = (vars[r.i]::V,)
+NLLSModel.vartypes(::Type{<:ManyPrior{V}}) where V = Tuple{V}
 NLLSModel.computeresidual(r::ManyPrior, x) = SVector(x[1] - r.t[1], x[2] - r.t[2])
 Base.eltype(::ManyPrior) = Float64
 
@@ -21,7 +21,7 @@ end
 NLLSModel.ndeps(::ManyRes{N}) where N = static(N)
 NLLSModel.nres(::ManyRes) = static(3)
 NLLSModel.varindices(r::ManyRes) = r.inds
-NLLSModel.getvars(r::ManyRes{N, V}, vars::AbstractVector) where {N, V} = ntuple(k -> vars[r.inds[k]]::V, Val(N))
+NLLSModel.vartypes(::Type{ManyRes{N, V}}) where {N, V} = NTuple{N, V}
 manyres(xs) = SVector(ntuple(j -> sum(k -> sin(0.5 * j * xs[k][1]) + xs[k][2] * (1 + 0.1 * xs[k][2]) / (k + j), 1:length(xs)), Val(3)))
 NLLSModel.computeresidual(r::ManyRes, xs...) = manyres(xs) - r.z
 Base.eltype(::ManyRes) = Float64
