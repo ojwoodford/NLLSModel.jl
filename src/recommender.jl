@@ -95,13 +95,16 @@ function elimdims(H::SchurBlockHessian)
 end
 elimdims(H) = (0, 0)
 
-# Rule L, the linear solver of the Hessian formulation: the explicit solver that `linsolver = :auto` resolves to for the
-# system (Cholesky for a static, dense or Schur-complement system, LDLᵀ for a sparse one; DampedLinearSolve's `solve!` and
-# BlockLinearSystems' Schur system), but `:ldl` whenever some cost is not a residual, since its Hessian can be indefinite.
-# Only solvers that are always available: NLLSModel cannot see whether Krylov.jl or Pardiso.jl is loaded.
-function rule_linsolver(allresiduals::Bool, hessiansystem::Symbol)
+# Rule L, the linear solver of the Hessian formulation: Cholesky for every system when all costs are residuals (the
+# damped Gauss-Newton matrix is positive semi-definite; CHOLMOD for a sparse one, many times faster than LDLFactorizations
+# on a factor with much fill), but LDLᵀ for a sparse system of an element type CHOLMOD does not factorize (Float32 before
+# SparseArrays 1.13), and `:ldl` whenever some cost is not a residual, since its Hessian can be indefinite. Only solvers
+# that are always available: NLLSModel cannot see whether Krylov.jl or Pardiso.jl is loaded.
+cholmod_offers(::Type{Float64}) = true
+cholmod_offers(::Type{Float32}) = Float32 <: SparseArrays.CHOLMOD.VTypes
+function rule_linsolver(allresiduals::Bool, hessiansystem::Symbol, ::Type{T}=Float64) where T
     allresiduals || return (:ldl, :L_nonresidual)
-    hessiansystem === :sparse && return (:ldl, :L_sparse)
+    hessiansystem === :sparse && return (cholmod_offers(T) ? :cholesky : :ldl, :L_sparse)
     hessiansystem === :static && return (:cholesky, :L_static)
     hessiansystem === :dense && return (:cholesky, :L_dense)
     return (:cholesky, :L_schur)
@@ -349,7 +352,7 @@ function recommendoptimizer(model::Model; unfixed=nothing, numthreads=StaticInt(
     retained, eliminated = elimdims(H)
 
     # Stage 2, the probe: the system the optimizer would build, linearized at the current values, then factorized
-    linsolver, rule_l = rule_linsolver(allresiduals, kind)
+    linsolver, rule_l = rule_linsolver(allresiduals, kind, isnothing(H) ? Float64 : eltype(H))
     # The system is held in a Ref while the timed closures use it: a value system (the static one) is rebound by each
     # may-mutate call
     lsref = Ref(isnothing(H) ? makehessiansystem(n, linsolver) : makehessiansystem(H, linsolver))
@@ -532,7 +535,8 @@ function linsolver_reason(rec::OptimizationRecommendation)
     rule === :L_jacobian && return "QR of the Jacobian, on the Jacobian path."
     rule === :L_jacobian_normal && return "Cholesky of JᵀJ, formed from the Jacobian in one product."
     rule === :L_nonresidual && return "LDLᵀ: some costs are not residuals, so the Hessian can be indefinite."
-    rule === :L_sparse && return "LDLᵀ, which linsolver = :auto uses for a sparse Hessian."
+    rule === :L_sparse && return rec.linsolver === :cholesky ? "Cholesky (CHOLMOD) of the sparse Hessian: all costs are residuals." :
+        "LDLᵀ: CHOLMOD does not factorize this element type in this SparseArrays."
     rule === :L_schur && return "Cholesky of the reduced system (falling back to Bunch-Kaufman), which linsolver = :auto " *
         "uses for the Schur complement."
     return "Cholesky, which linsolver = :auto uses for a $(rule === :L_static ? "static" : "dense") Hessian."

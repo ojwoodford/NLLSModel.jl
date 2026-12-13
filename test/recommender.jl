@@ -10,13 +10,16 @@ fixture("recommender")
 
 @testset "recommender.jl" begin
     @testset "rule L, the Hessian formulation's linear solver" begin
-        for kind in (:static, :dense, :schur_dense, :schur_sparse)
+        for kind in (:static, :dense, :sparse, :schur_dense, :schur_sparse)
             @test NLLSModel.rule_linsolver(true, kind)[1] === :cholesky
         end
         @test NLLSModel.rule_linsolver(true, :static) == (:cholesky, :L_static)
         @test NLLSModel.rule_linsolver(true, :dense) == (:cholesky, :L_dense)
         @test NLLSModel.rule_linsolver(true, :schur_sparse) == (:cholesky, :L_schur)
-        @test NLLSModel.rule_linsolver(true, :sparse) == (:ldl, :L_sparse)
+        @test NLLSModel.rule_linsolver(true, :sparse) == (:cholesky, :L_sparse)
+        # A sparse Float32 Hessian: CHOLMOD where SparseArrays factorizes single precision, LDLᵀ before
+        @test NLLSModel.rule_linsolver(true, :sparse, Float32) ==
+            (Float32 <: SparseArrays.CHOLMOD.VTypes ? :cholesky : :ldl, :L_sparse)
         for kind in (:static, :dense, :sparse, :schur_dense, :schur_sparse)
             @test NLLSModel.rule_linsolver(false, kind) == (:ldl, :L_nonresidual)
         end
@@ -253,7 +256,14 @@ fixture("recommender")
             s1, x1 = hessianstep(model, linsolver)
             s2, x2 = hessianstep(model, :auto)
             @test s1 == s2 == DampedLinearSolve.Success
-            @test x1 == x2
+            # A sparse Hessian's :auto is LDLᵀ before DampedLinearSolve 0.2.1 and CHOLMOD from it; rule L picks CHOLMOD. The
+            # two agree to rounding where the Hessian is well conditioned; the ill-conditioned one (sent to the Jacobian
+            # formulation) only has to solve
+            if spec.kind !== :sparse
+                @test x1 == x2
+            elseif spec.formulation === :hessian
+                @test x1 ≈ x2 rtol = 1e-10
+            end
         end
         @testset "Jacobian path: $name" for (name, make, kw) in (
                 ("dense", () -> linearmodel(scaledjacobian(3, 1 - 1e-13)), (;)),
