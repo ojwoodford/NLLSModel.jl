@@ -305,4 +305,14 @@ fixture("jacobiancombinations")
         @test_throws "expected :auto, :none, :eliminate or :project" optimvars(model; reduction=:projection)
         @test_throws "Bipartite" optimvars(coupledeliminated(); reduction=:project)
     end
+
+    # A linearization that fails at the re-solved point: a rate that is not finite makes every eliminated block not
+    # finite, which neither path's pseudo-inverse fallback can reduce, and the error says why for each path
+    @testset "a block that cannot be reduced" begin
+        model = expproblem(3)
+        model.variables[1] = SVector(NaN, 1.0)
+        o = OptimizationOptions(maxiters=3)
+        @test_throws "Hessian block is indefinite or not finite" optimize!(deepcopy(model), o; reduction=:project, numthreads=static(1))
+        @test_throws "Jacobian is not finite" optimize!(deepcopy(model), o; formulation=:jacobian, reduction=:project, numthreads=static(1))
+    end
 end
