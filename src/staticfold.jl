@@ -116,15 +116,13 @@ end
 # ---- the costs of one vector: Base's mapreduce_impl for `sum`, so the cost is summed as `sum` sums it
 const FOLD_BLOCK = 1024 # Base.pairwise_blocksize
 function foldvec(acc, ls, vars, v::AbstractVector, lo::Int, hi::Int)
-    if lo == hi
-        return @inbounds foldcost(acc, ls, vars, v[lo])
-    elseif hi - lo < FOLD_BLOCK
-        c, acc = @inbounds foldcost(acc, ls, vars, v[lo])
-        c2, acc = @inbounds foldcost(acc, ls, vars, v[lo+1])
-        c += c2
-        for i in lo+2:hi
+    if hi - lo < FOLD_BLOCK
+        # One call site, so that the cost's (inlined) evaluation is compiled once; the sum is `sum`'s: the first cost,
+        # then each added in turn
+        c = 0.0
+        for i in lo:hi
             ci, acc = @inbounds foldcost(acc, ls, vars, v[i])
-            c += ci
+            c = i == lo ? ci : c + ci
         end
         return c, acc
     end
