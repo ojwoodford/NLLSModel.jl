@@ -27,8 +27,11 @@ block_sparsity(problem, unfixed::AbstractVector{Bool}) = block_sparsity(problem,
 block_dimension(variable) = Int(dynamic(nvars(variable)))
 
 function block_sizes_indices(variables, unfixed)
-    unfixed_raw = findall(unfixed)
-    dims = [block_dimension(variables[i]) for i in unfixed_raw]
+    # Both Vector{Int} whatever `variables` and `unfixed` infer as (they can be abstract here): `findall` and `sortperm` on
+    # an abstract type were compiled for StaticArrays too, and invalidated whenever a package (ChainRulesCore) adds a
+    # method to a function of Base
+    unfixed_raw = Int[i for i in eachindex(unfixed) if unfixed[i]]
+    dims = Int[block_dimension(variables[i]) for i in unfixed_raw]
 
     # Check if dimensions are already grouped into contiguous runs
     is_grouped = true

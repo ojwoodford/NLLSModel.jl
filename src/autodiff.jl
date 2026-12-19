@@ -161,7 +161,10 @@ function computeresjacdynamic(varflags, residual::AbstractResidual, vars)
     f = bindleadingargs(computeresjachelper, varflags, residual, vars)
     key = (typeof(f), totalnumvars, M)
     buffers = get!(() -> makedynamicbuffers(f, residual, vars, totalnumvars, M), adcache(), key)
-    return runDynamicAD(f, buffers)
+    # Called through a barrier: the buffers' type is not inferred (they come from an untyped cache), and a direct call was
+    # inferred for an abstract type, compiling ForwardDiff's code for abstract arrays, which is invalidated whenever a
+    # package (ChainRulesCore) adds a method to a function of Base. At run time the call was dynamic either way.
+    return barrier(runDynamicAD, f, buffers)
 end
 
 function runDynamicAD(f, b::DynamicADBuffers)
