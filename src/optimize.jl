@@ -278,10 +278,23 @@ function withoptimvars(k, problem::Model; unfixed=nothing, numthreads=StaticInt(
     check_no_blocksparse(storage, "optimvars")
     T = check_precision(precision)
     elim = converteliminate(eliminate, problem)
-    reduction === :project && return projectoptimvars(k, problem, convertunfixed(unfixed, problem), static(numthreads), storage,
-        Int(max_dense_bytes), min_work, min_work_cost, T, projectoptions; elim)
-    return optimvars_dispatch(k, problem, convertunfixed(unfixed, problem), static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T; elim)
+    cu = convertunfixed(unfixed, problem)
+    reduction === :project && return barrier(projectoptimvars_at, k, problem, cu, static(numthreads), storage,
+        Int(max_dense_bytes), min_work, min_work_cost, T, projectoptions, elim)
+    # One variable: its setup is inferred (it has no branch but the static rule); several: each branch behind a barrier
+    i = singleindex(cu)
+    i > 0 && return optimvars_dispatch(k, problem, i, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T; elim)
+    return optimvars_dispatch(k, problem, cu, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T; elim)
 end
+singleindex(i::Integer) = Int(i)
+singleindex(u::AbstractVector{Bool}) = count(u) == 1 ? findfirst(u)::Int : 0
+singleindex(u) = 0
+projectoptimvars_at(k, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, ::Type{T}, projectoptions, elim) where T =
+    projectoptimvars(k, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T, projectoptions; elim)
+
+# A call compiled only when it is made: each branch of the setup (one variable or several, the partition, the storage, the
+# formulation) is reached through one, so that a solve compiles the branch it takes, not every branch for its model type
+barrier(f, args...) = Base.inferencebarrier(f)(args...)
 
 # The static rule for one variable's system: static (stack-allocated `StaticArrays`) when the variable's size is static and
 # at most MAX_STATIC_SYSTEM, dense otherwise. A static system is accumulated in values (src/staticfold.jl).
@@ -324,11 +337,15 @@ function optimvars_dispatch(k, problem::Model, unfixed::AbstractVector, numthrea
     isempty(problem.variables) && throw(ArgumentError("The model has no variables"))
     nblocks = sum(unfixed)
     if nblocks == 1
-        return optimvars_dispatch(k, problem, findfirst(unfixed), numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, T)
+        return barrier(optimvars_dispatch, k, problem, findfirst(unfixed), numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, T)
     end
 
     partition = schur_partition(problem, unfixed, reduction, elim)
-    if !isnothing(partition)
+    !isnothing(partition) && return barrier(schur_optimvars, k, problem, partition, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T)
+    return barrier(plain_optimvars, k, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T)
+end
+function schur_optimvars(k, problem::Model, partition, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}) where T
+    begin
         # BlockLinearSystems lays out the elimination from the description: the block order, the couplings, the pairs of
         # retained variables that share a cost
         structure = SchurStructure(partition.blocksizes, partition.rowblocks; eliminated=partition.eliminated, nchunks=dynamic(numthreads))
@@ -373,7 +390,8 @@ function optimvars_dispatch(k, problem::Model, unfixed::AbstractVector, numthrea
         x0 = problem.variables[unfixed_inds]
         return k(f, fdf!, x0, H)
     end
-
+end
+function plain_optimvars(k, problem::Model, unfixed::AbstractVector, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}) where T
     blocksizes, blockindices, unfixed_inds, is_natural = block_sizes_indices(problem.variables, unfixed)
     len = Int(sum(blocksizes))
     if all(unfixed) && is_natural
