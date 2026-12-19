@@ -1047,8 +1047,10 @@ function optimvars_nls_dispatch(k, problem::Model, conv_unfixed, numthreads::Sta
     if isnothing(partition)
         layout, J_proto = build_jacobian_layout(problem, conv_unfixed, storage, max_dense_bytes, nothing, nchunks, T)
         # One variable is optimized as a single variable; several in the model's order, or as a subset
-        conv_unfixed isa Integer && return barrier(nls_functors, k, problem, conv_unfixed, layout, J_proto, numthreads, min_work, min_work_cost)
-        count(conv_unfixed) == 1 && return barrier(nls_functors, k, problem, findfirst(conv_unfixed)::Int, layout, J_proto, numthreads, min_work, min_work_cost)
+        # One variable called directly (its solve is short); several behind barriers, so that only the kind of index used
+        # is compiled
+        conv_unfixed isa Integer && return nls_functors(k, problem, Int(conv_unfixed), layout, J_proto, numthreads, min_work, min_work_cost)
+        count(conv_unfixed) == 1 && return nls_functors(k, problem, findfirst(conv_unfixed)::Int, layout, J_proto, numthreads, min_work, min_work_cost)
         all(conv_unfixed) && return barrier(nls_functors, k, problem, nothing, layout, J_proto, numthreads, min_work, min_work_cost)
         return barrier(nls_functors, k, problem, findall(conv_unfixed), layout, J_proto, numthreads, min_work, min_work_cost)
     end
