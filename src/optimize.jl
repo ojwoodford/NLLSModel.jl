@@ -281,11 +281,17 @@ function withoptimvars(k, problem::Model; unfixed=nothing, numthreads=StaticInt(
     cu = convertunfixed(unfixed, problem)
     reduction === :project && return barrier(projectoptimvars_at, k, problem, cu, static(numthreads), storage,
         Int(max_dense_bytes), min_work, min_work_cost, T, projectoptions, elim)
-    # One variable: its setup is inferred (it has no branch but the static rule); several: each branch behind a barrier
+    # One call at run time, to the setup of one variable or of several, at the precision chosen: only that one is compiled
     i = singleindex(cu)
-    i > 0 && return optimvars_dispatch(k, problem, i, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T; elim)
-    return optimvars_dispatch(k, problem, cu, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T; elim)
+    # (one variable at the default precision is called directly: its solve is short, and a call at run time is a
+    # measurable part of it)
+    i > 0 && T === Float64 && return optimvars_dispatch(k, problem, i, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, Float64; elim)
+    i > 0 && return barrier(optimvars_at, k, problem, i, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T, elim)
+    T === Float64 && return optimvars_dispatch(k, problem, cu, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, Float64; elim)
+    return barrier(optimvars_at, k, problem, cu, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T, elim)
 end
+optimvars_at(k, problem, unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, ::Type{T}, elim) where T =
+    optimvars_dispatch(k, problem, unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, T; elim)
 singleindex(i::Integer) = Int(i)
 singleindex(u::AbstractVector{Bool}) = count(u) == 1 ? findfirst(u)::Int : 0
 singleindex(u) = 0
@@ -342,7 +348,7 @@ function optimvars_dispatch(k, problem::Model, unfixed::AbstractVector, numthrea
 
     partition = schur_partition(problem, unfixed, reduction, elim)
     !isnothing(partition) && return barrier(schur_optimvars, k, problem, partition, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T)
-    return barrier(plain_optimvars, k, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T)
+    return plain_optimvars(k, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T)
 end
 function schur_optimvars(k, problem::Model, partition, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}) where T
     begin
@@ -408,13 +414,21 @@ function plain_optimvars(k, problem::Model, unfixed::AbstractVector, numthreads:
     sparsity = block_sparsity(problem, unfixed_inds)
     issparse = storage === :sparse ||
         (storage === :auto && (!densefits(len, len, max_dense_bytes, T) || (len >= 40 && sparse_dense_decision(len, sparsity, blocksizes))))
-    if issparse
+    # The dense system called directly, the sparse one behind a barrier: the common case pays no call at run time
+    issparse && return barrier(sparse_optimvars, k, problem, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads, min_work, T)
+    return dense_optimvars(k, problem, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads, min_work, T)
+end
+function sparse_optimvars(k, problem::Model, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads::StaticInt, min_work::Integer, ::Type{T}) where T
+    begin
         bsm = SparseBlockLinearSystem{T}(TransposedPattern(sparsity), blocksizes, blocksizes)
         lssparse = MultiVariateLSsparse(bsm, blockindices, true)
         ls_shared = sharedlinearsystem(lssparse, workestimates(problem, unfixed).hessianfill, numthreads, costsplit(problem.costs), min_work)
         fdf! = MultiVarSparseFDF(ls_shared, problem, unfixed_sync)
         return k(f, fdf!, x0, lssparse.x.hessian)
-    else
+    end
+end
+function dense_optimvars(k, problem::Model, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads::StaticInt, min_work::Integer, ::Type{T}) where T
+    begin
         lsdense = MultiVariateLSdense(blocksizes, blockindices, T)
         ls_shared = sharedlinearsystem(lsdense, workestimates(problem, unfixed).hessianfill, numthreads, costsplit(problem.costs), min_work)
         fdf! = MultiVarDenseFDF(ls_shared, problem, unfixed_sync)

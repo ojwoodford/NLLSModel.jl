@@ -224,7 +224,7 @@ function SecondOrderOptimization.optimize!(model::Model, options::OptimizationOp
     workspace isa ModelWorkspace && return optimize_cached!(model, options, formulation, keywords, callback, workspace)
     run = RunSetup(model, options, callback, workspace)
     formulation === :jacobian && return NLLSModel.barrier(withjacobiansetup, run, model, keywords)::OptimizationResult
-    return NLLSModel.barrier(withhessiansetup, run, model, keywords)::OptimizationResult
+    return withhessiansetup(run, model, keywords)
 end
 
 # `runsetup!` on a setup yet to be built, for `withhessiansetup` and `withjacobiansetup`
@@ -237,7 +237,7 @@ end
 # Called through a dynamic dispatch: `withhessiansetup` and `withjacobiansetup` call their continuation in every branch of
 # the setup (partition, storage, precision, one variable or several), so an inferred call here would compile the whole
 # solve for every branch, most of them never taken; behind the barrier only the branch taken is compiled, at run time
-(r::RunSetup)(s::ModelSetup) = runsetup!(r.model, s, r.options, r.callback, r.workspace)::OptimizationResult
+(r::RunSetup)(s::ModelSetup) = Base.inferencebarrier(runsetup!)(r.model, s, r.options, r.callback, r.workspace)::OptimizationResult
 
 # The constructors of `ModelWorkspace` (its docstring is in NLLSModel): they need the optimizer's workspace
 NLLSModel.ModelWorkspace() = ModelWorkspace{Any, Any, OptimizationWorkspace{Any, Any}}(nothing, nothing, OptimizationWorkspace())
