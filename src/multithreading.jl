@@ -117,11 +117,9 @@ hessianthreads(work::Integer, floor::Integer, numthreads::Integer, costsplit::In
 
 # The cost, summed over `nthreads` chunks of the costs, one per thread
 function cost_multithreaded(vars, costs::CostStruct, nthreads::Int)::Float64
-    nthreads <= 1 && return sum(bindleadingargs(computecost, vars), costs; init=0.0)
-    # Behind a barrier: the threaded sum is compiled only when a cost is evaluated on several threads
-    return barrier(cost_threaded, vars, costs, nthreads)::Float64
-end
-function cost_threaded(vars, costs::CostStruct, nthreads::Int)::Float64
+    if nthreads <= 1
+        return sum(bindleadingargs(computecost, vars), costs; init=0.0)
+    end
     tot = 0.0
     args = threadargs((vars, costs))
     GC.@preserve vars costs begin
