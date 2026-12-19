@@ -281,10 +281,10 @@ function withoptimvars(k, problem::Model; unfixed=nothing, numthreads=StaticInt(
     cu = convertunfixed(unfixed, problem)
     reduction === :project && return barrier(projectoptimvars_at, k, problem, cu, static(numthreads), storage,
         Int(max_dense_bytes), min_work, min_work_cost, T, projectoptions, elim)
-    # One call at run time, to the setup of one variable or of several, at the precision chosen: only that one is compiled
+    # The setup of one variable or of several, at the precision chosen: Float64 called directly, as the common case (a
+    # call at run time is a measurable part of one variable's solve), another precision behind a barrier, so that a solve
+    # compiles only the precision it uses
     i = singleindex(cu)
-    # (one variable at the default precision is called directly: its solve is short, and a call at run time is a
-    # measurable part of it)
     i > 0 && T === Float64 && return optimvars_dispatch(k, problem, i, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, Float64; elim)
     i > 0 && return barrier(optimvars_at, k, problem, i, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T, elim)
     T === Float64 && return optimvars_dispatch(k, problem, cu, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, Float64; elim)
@@ -351,51 +351,49 @@ function optimvars_dispatch(k, problem::Model, unfixed::AbstractVector, numthrea
     return plain_optimvars(k, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T)
 end
 function schur_optimvars(k, problem::Model, partition, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}) where T
-    begin
-        # BlockLinearSystems lays out the elimination from the description: the block order, the couplings, the pairs of
-        # retained variables that share a cost
-        structure = SchurStructure(partition.blocksizes, partition.rowblocks; eliminated=partition.eliminated, nchunks=dynamic(numthreads))
-        unfixed_inds = partition.unfixed_raw[blockorder(structure)]
-        nrb = nretained(structure)
-        neb = count(partition.eliminated)
+    # BlockLinearSystems lays out the elimination from the description: the block order, the couplings, the pairs of
+    # retained variables that share a cost
+    structure = SchurStructure(partition.blocksizes, partition.rowblocks; eliminated=partition.eliminated, nchunks=dynamic(numthreads))
+    unfixed_inds = partition.unfixed_raw[blockorder(structure)]
+    nrb = nretained(structure)
+    neb = count(partition.eliminated)
 
-        # Dense or sparse. The pattern includes retained-retained pairs sharing a cost, not only those sharing an
-        # eliminated variable. When the symbolic analysis is run for the decision, it is kept and handed on with the
-        # pattern, so the linear system does not analyse the same pattern again.
-        is_dense, pattern, analysed = reduced_storage(structure, storage, max_dense_bytes, "reduced Hessian", T; needpattern=true)
+    # Dense or sparse. The pattern includes retained-retained pairs sharing a cost, not only those sharing an
+    # eliminated variable. When the symbolic analysis is run for the decision, it is kept and handed on with the
+    # pattern, so the linear system does not analyse the same pattern again.
+    is_dense, pattern, analysed = reduced_storage(structure, storage, max_dense_bytes, "reduced Hessian", T; needpattern=true)
 
-        # BlockLinearSystems allocates the system; a sparse one on the pattern built for the decision
-        H = if is_dense
-            SchurBlockHessian{T, Matrix{T}}(structure)
-        else
-            # The pattern (and analysed factor, if any) travel with the matrix to the linear system
-            carried = isnothing(analysed) ? pattern : merge(pattern, (S_factor = analysed,))
-            SchurBlockHessian{T, SparseBlockLinearSystem{T}}(structure; pattern=carried)
-        end
-
-        blockindices = zeros(UInt, length(problem.variables))
-        for (b, var_idx) in enumerate(unfixed_inds)
-            blockindices[var_idx] = b
-        end
-
-        # The full vector is in layout order: block b starts at boffsets[b]
-        sizes = BlockLinearSystems.blocksizes(structure)
-        tot_len = sum(sizes; init=0)
-        boffsets = push!(computestartindices(sizes), tot_len + 1)
-        x_vec = zeros(Float64, tot_len)
-        b_vec = zeros(Float64, tot_len)
-
-        ls_x = MultiVariateLSSchur_x(x_vec, blockindices, boffsets, structure, unfixed_inds)
-        ls_val = MultiVariateLSSchur_ls(H, b_vec)
-        lsschur = LinearSystem(ls_x, ls_val)
-        ls_shared = sharedschurlinearsystem(lsschur, workestimates(problem, unfixed_inds).hessianfill, numthreads, costsplit(problem.costs), min_work)
-        plan = ls_shared isa LinearSystemShared ? build_schur_thread_plan!(problem, blockindices, nrb, neb, length(ls_shared.ls)) : nothing
-
-        f = MultiVarCostFunc(problem, unfixed_inds, numthreads, min_work_cost)
-        fdf! = MultiVarSchurFDF(ls_shared, problem, unfixed_inds, plan)
-        x0 = problem.variables[unfixed_inds]
-        return k(f, fdf!, x0, H)
+    # BlockLinearSystems allocates the system; a sparse one on the pattern built for the decision
+    H = if is_dense
+        SchurBlockHessian{T, Matrix{T}}(structure)
+    else
+        # The pattern (and analysed factor, if any) travel with the matrix to the linear system
+        carried = isnothing(analysed) ? pattern : merge(pattern, (S_factor = analysed,))
+        SchurBlockHessian{T, SparseBlockLinearSystem{T}}(structure; pattern=carried)
     end
+
+    blockindices = zeros(UInt, length(problem.variables))
+    for (b, var_idx) in enumerate(unfixed_inds)
+        blockindices[var_idx] = b
+    end
+
+    # The full vector is in layout order: block b starts at boffsets[b]
+    sizes = BlockLinearSystems.blocksizes(structure)
+    tot_len = sum(sizes; init=0)
+    boffsets = push!(computestartindices(sizes), tot_len + 1)
+    x_vec = zeros(Float64, tot_len)
+    b_vec = zeros(Float64, tot_len)
+
+    ls_x = MultiVariateLSSchur_x(x_vec, blockindices, boffsets, structure, unfixed_inds)
+    ls_val = MultiVariateLSSchur_ls(H, b_vec)
+    lsschur = LinearSystem(ls_x, ls_val)
+    ls_shared = sharedschurlinearsystem(lsschur, workestimates(problem, unfixed_inds).hessianfill, numthreads, costsplit(problem.costs), min_work)
+    plan = ls_shared isa LinearSystemShared ? build_schur_thread_plan!(problem, blockindices, nrb, neb, length(ls_shared.ls)) : nothing
+
+    f = MultiVarCostFunc(problem, unfixed_inds, numthreads, min_work_cost)
+    fdf! = MultiVarSchurFDF(ls_shared, problem, unfixed_inds, plan)
+    x0 = problem.variables[unfixed_inds]
+    return k(f, fdf!, x0, H)
 end
 function plain_optimvars(k, problem::Model, unfixed::AbstractVector, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}) where T
     blocksizes, blockindices, unfixed_inds, is_natural = block_sizes_indices(problem.variables, unfixed)
@@ -419,22 +417,18 @@ function plain_optimvars(k, problem::Model, unfixed::AbstractVector, numthreads:
     return dense_optimvars(k, problem, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads, min_work, T)
 end
 function sparse_optimvars(k, problem::Model, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads::StaticInt, min_work::Integer, ::Type{T}) where T
-    begin
-        bsm = SparseBlockLinearSystem{T}(TransposedPattern(sparsity), blocksizes, blocksizes)
-        lssparse = MultiVariateLSsparse(bsm, blockindices, true)
-        ls_shared = sharedlinearsystem(lssparse, workestimates(problem, unfixed).hessianfill, numthreads, costsplit(problem.costs), min_work)
-        fdf! = MultiVarSparseFDF(ls_shared, problem, unfixed_sync)
-        return k(f, fdf!, x0, lssparse.x.hessian)
-    end
+    bsm = SparseBlockLinearSystem{T}(TransposedPattern(sparsity), blocksizes, blocksizes)
+    lssparse = MultiVariateLSsparse(bsm, blockindices, true)
+    ls_shared = sharedlinearsystem(lssparse, workestimates(problem, unfixed).hessianfill, numthreads, costsplit(problem.costs), min_work)
+    fdf! = MultiVarSparseFDF(ls_shared, problem, unfixed_sync)
+    return k(f, fdf!, x0, lssparse.x.hessian)
 end
 function dense_optimvars(k, problem::Model, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads::StaticInt, min_work::Integer, ::Type{T}) where T
-    begin
-        lsdense = MultiVariateLSdense(blocksizes, blockindices, T)
-        ls_shared = sharedlinearsystem(lsdense, workestimates(problem, unfixed).hessianfill, numthreads, costsplit(problem.costs), min_work)
-        fdf! = MultiVarDenseFDF(ls_shared, problem, unfixed_sync)
-        # A Float64 dense Hessian needs no prototype (the optimizer allocates its own); another precision is carried by one
-        return k(f, fdf!, x0, T === Float64 ? nothing : zeros(T, len, len))
-    end
+    lsdense = MultiVariateLSdense(blocksizes, blockindices, T)
+    ls_shared = sharedlinearsystem(lsdense, workestimates(problem, unfixed).hessianfill, numthreads, costsplit(problem.costs), min_work)
+    fdf! = MultiVarDenseFDF(ls_shared, problem, unfixed_sync)
+    # A Float64 dense Hessian needs no prototype (the optimizer allocates its own); another precision is carried by one
+    return k(f, fdf!, x0, T === Float64 ? nothing : zeros(T, len, len))
 end
 
 # reduction = :project (variable projection, improvements.md item 10): the checks and the partition are here; the problem

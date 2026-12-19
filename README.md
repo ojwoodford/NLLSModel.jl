@@ -182,6 +182,12 @@ on an Apple M1 Pro: up to it the static system was faster in every case measured
 residual rows at `n = 8` on Julia 1.10 was 1.09 times slower), while above it compilation grows quickly with `n` and,
 for costs with several residual rows, the static system was no longer faster.
 
+A solve compiles only the setup it uses. The setup's other branches (the Jacobian formulation, variable projection,
+Schur elimination, sparse storage, a precision other than `Float64`) are reached through function barriers, so a model
+type seen for the first time compiles one of them, not all. Each new combination of residual types still compiles its
+own setup and solve. On an Apple M1 Pro with Julia 1.13, the first solve of an 8-variable model with a new pair of
+residual types took 0.7 s, against 4.9 s before (NLLSModel 0.3.2), with no change to the time of a solve once compiled.
+
 Rules for your own `computeresidual`, `computeresjac` and `computecostgradhess`, because residuals are evaluated on
 several threads at once:
 
