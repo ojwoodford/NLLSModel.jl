@@ -266,11 +266,11 @@ optimvars(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads
         min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64) =
     withoptimvars(tuple, problem; unfixed, numthreads, reduction, eliminate, storage, max_dense_bytes, min_work, min_work_cost, precision)
 
-# `optimvars`, its results handed to `k`: returns `k(f, fdf!, x0, H)`. What the functors are depends on the model's values
-# (one variable or several, the storage, the threads), so `optimvars` cannot be inferred; here `k` is called where each
-# is built, specialized on its types, so that a caller that uses them at once (`optimize!`) makes direct calls, not
-# calls dispatched at run time, and allocates no boxes
-function withoptimvars(k, problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction::Symbol=:auto,
+# `optimvars`, its results handed to `consumer`: returns `consumer(f, fdf!, x0, H)`. What the functors are depends on the
+# model's values (one variable or several, the storage, the threads), so `optimvars` cannot be inferred; here `consumer`
+# is called where each is built, specialized on its types, so that a caller that uses them at once (`optimize!`) makes
+# direct calls, not calls dispatched at run time, and allocates no boxes
+function withoptimvars(consumer, problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction::Symbol=:auto,
         eliminate=nothing, storage::Symbol=:auto, max_dense_bytes::Integer=MAX_DENSE_BYTES, min_work::Integer=MIN_WORK_PER_THREAD_HESSIAN,
         min_work_cost::Integer=MIN_WORK_PER_THREAD_COST, precision::Type=Float64, projectoptions=nothing)
     check_reduction(reduction)
@@ -279,24 +279,24 @@ function withoptimvars(k, problem::Model; unfixed=nothing, numthreads=StaticInt(
     T = check_precision(precision)
     elim = converteliminate(eliminate, problem)
     cu = convertunfixed(unfixed, problem)
-    reduction === :project && return barrier(projectoptimvars_at, k, problem, cu, static(numthreads), storage,
+    reduction === :project && return barrier(projectoptimvars_at, consumer, problem, cu, static(numthreads), storage,
         Int(max_dense_bytes), min_work, min_work_cost, T, projectoptions, elim)
     # The setup of one variable or of several, at the precision chosen: Float64 called directly, as the common case (a
     # call at run time is a measurable part of one variable's solve), another precision behind a barrier, so that a solve
     # compiles only the precision it uses
     i = singleindex(cu)
-    i > 0 && T === Float64 && return optimvars_dispatch(k, problem, i, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, Float64; elim)
-    i > 0 && return barrier(optimvars_at, k, problem, i, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T, elim)
-    T === Float64 && return optimvars_dispatch(k, problem, cu, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, Float64; elim)
-    return barrier(optimvars_at, k, problem, cu, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T, elim)
+    i > 0 && T === Float64 && return optimvars_dispatch(consumer, problem, i, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, Float64; elim)
+    i > 0 && return barrier(optimvars_at, consumer, problem, i, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T, elim)
+    T === Float64 && return optimvars_dispatch(consumer, problem, cu, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, Float64; elim)
+    return barrier(optimvars_at, consumer, problem, cu, static(numthreads), reduction, storage, Int(max_dense_bytes), min_work, min_work_cost, T, elim)
 end
-optimvars_at(k, problem, unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, ::Type{T}, elim) where T =
-    optimvars_dispatch(k, problem, unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, T; elim)
+optimvars_at(consumer, problem, unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, ::Type{T}, elim) where T =
+    optimvars_dispatch(consumer, problem, unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, T; elim)
 singleindex(i::Integer) = Int(i)
 singleindex(u::AbstractVector{Bool}) = count(u) == 1 ? findfirst(u)::Int : 0
 singleindex(u) = 0
-projectoptimvars_at(k, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, ::Type{T}, projectoptions, elim) where T =
-    projectoptimvars(k, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T, projectoptions; elim)
+projectoptimvars_at(consumer, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, ::Type{T}, projectoptions, elim) where T =
+    projectoptimvars(consumer, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T, projectoptions; elim)
 
 # A call compiled only when it is made: each branch of the setup (one variable or several, the partition, the storage, the
 # formulation) is reached through one, so that a solve compiles the branch it takes, not every branch for its model type
@@ -318,7 +318,7 @@ const MAX_STATIC_SYSTEM = 12
 usesstaticsystem(x0) = isstaticsize(nvars(x0))
 isstaticsize(n) = dynamic(is_static(n)) && n <= MAX_STATIC_SYSTEM
 
-function optimvars_dispatch(k, problem::Model, unfixed::Integer, numthreads::StaticInt, reduction::Symbol, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}=Float64; elim=nothing) where T
+function optimvars_dispatch(consumer, problem::Model, unfixed::Integer, numthreads::StaticInt, reduction::Symbol, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}=Float64; elim=nothing) where T
     check_single_reduction(reduction)
     # One variable's system is always dense (or static)
     storage === :sparse && throw(ArgumentError("storage = :sparse is not available for a single unfixed variable: its Hessian is always dense; use :auto or :dense."))
@@ -336,21 +336,21 @@ function optimvars_dispatch(k, problem::Model, unfixed::Integer, numthreads::Sta
     # The Hessian prototype has the type of the system's own storage (an MMatrix or a Matrix), so buffers built from it
     # take fdf!'s direct-write branch
     H = fill!(copy_structure(ls.ls).A, zero(T))
-    return k(f, fdf!, x0, H)
+    return consumer(f, fdf!, x0, H)
 end
 
-function optimvars_dispatch(k, problem::Model, unfixed::AbstractVector, numthreads::StaticInt, reduction::Symbol, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}=Float64; elim=nothing) where T
+function optimvars_dispatch(consumer, problem::Model, unfixed::AbstractVector, numthreads::StaticInt, reduction::Symbol, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}=Float64; elim=nothing) where T
     isempty(problem.variables) && throw(ArgumentError("The model has no variables"))
     nblocks = sum(unfixed)
     if nblocks == 1
-        return barrier(optimvars_dispatch, k, problem, findfirst(unfixed), numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, T)
+        return barrier(optimvars_dispatch, consumer, problem, findfirst(unfixed), numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, T)
     end
 
     partition = schur_partition(problem, unfixed, reduction, elim)
-    !isnothing(partition) && return barrier(schur_optimvars, k, problem, partition, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T)
-    return plain_optimvars(k, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T)
+    !isnothing(partition) && return barrier(schur_optimvars, consumer, problem, partition, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T)
+    return plain_optimvars(consumer, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T)
 end
-function schur_optimvars(k, problem::Model, partition, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}) where T
+function schur_optimvars(consumer, problem::Model, partition, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}) where T
     # BlockLinearSystems lays out the elimination from the description: the block order, the couplings, the pairs of
     # retained variables that share a cost
     structure = SchurStructure(partition.blocksizes, partition.rowblocks; eliminated=partition.eliminated, nchunks=dynamic(numthreads))
@@ -393,9 +393,9 @@ function schur_optimvars(k, problem::Model, partition, numthreads::StaticInt, st
     f = MultiVarCostFunc(problem, unfixed_inds, numthreads, min_work_cost)
     fdf! = MultiVarSchurFDF(ls_shared, problem, unfixed_inds, plan)
     x0 = problem.variables[unfixed_inds]
-    return k(f, fdf!, x0, H)
+    return consumer(f, fdf!, x0, H)
 end
-function plain_optimvars(k, problem::Model, unfixed::AbstractVector, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}) where T
+function plain_optimvars(consumer, problem::Model, unfixed::AbstractVector, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}) where T
     blocksizes, blockindices, unfixed_inds, is_natural = block_sizes_indices(problem.variables, unfixed)
     len = Int(sum(blocksizes))
     if all(unfixed) && is_natural
@@ -413,22 +413,22 @@ function plain_optimvars(k, problem::Model, unfixed::AbstractVector, numthreads:
     issparse = storage === :sparse ||
         (storage === :auto && (!densefits(len, len, max_dense_bytes, T) || (len >= 40 && sparse_dense_decision(len, sparsity, blocksizes))))
     # The dense system called directly, the sparse one behind a barrier: the common case pays no call at run time
-    issparse && return barrier(sparse_optimvars, k, problem, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads, min_work, T)
-    return dense_optimvars(k, problem, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads, min_work, T)
+    issparse && return barrier(sparse_optimvars, consumer, problem, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads, min_work, T)
+    return dense_optimvars(consumer, problem, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads, min_work, T)
 end
-function sparse_optimvars(k, problem::Model, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads::StaticInt, min_work::Integer, ::Type{T}) where T
+function sparse_optimvars(consumer, problem::Model, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads::StaticInt, min_work::Integer, ::Type{T}) where T
     bsm = SparseBlockLinearSystem{T}(TransposedPattern(sparsity), blocksizes, blocksizes)
     lssparse = MultiVariateLSsparse(bsm, blockindices, true)
     ls_shared = sharedlinearsystem(lssparse, workestimates(problem, unfixed).hessianfill, numthreads, costsplit(problem.costs), min_work)
     fdf! = MultiVarSparseFDF(ls_shared, problem, unfixed_sync)
-    return k(f, fdf!, x0, lssparse.x.hessian)
+    return consumer(f, fdf!, x0, lssparse.x.hessian)
 end
-function dense_optimvars(k, problem::Model, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads::StaticInt, min_work::Integer, ::Type{T}) where T
+function dense_optimvars(consumer, problem::Model, f, x0, unfixed, unfixed_sync, blocksizes, blockindices, sparsity, len, numthreads::StaticInt, min_work::Integer, ::Type{T}) where T
     lsdense = MultiVariateLSdense(blocksizes, blockindices, T)
     ls_shared = sharedlinearsystem(lsdense, workestimates(problem, unfixed).hessianfill, numthreads, costsplit(problem.costs), min_work)
     fdf! = MultiVarDenseFDF(ls_shared, problem, unfixed_sync)
     # A Float64 dense Hessian needs no prototype (the optimizer allocates its own); another precision is carried by one
-    return k(f, fdf!, x0, T === Float64 ? nothing : zeros(T, len, len))
+    return consumer(f, fdf!, x0, T === Float64 ? nothing : zeros(T, len, len))
 end
 
 # reduction = :project (variable projection, improvements.md item 10): the checks and the partition are here; the problem
@@ -436,7 +436,7 @@ end
 # (`projectsetup`), whose optimizer does the re-solves. `projectoptions` are the `OptimizationOptions` of the re-solves:
 # the caller's, from `optimize!`; `nothing` (from `optimvars`) means the default ones.
 function projectsetup end
-function projectoptimvars(k, problem::Model, unfixed, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int,
+function projectoptimvars(consumer, problem::Model, unfixed, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int,
         min_work::Integer, min_work_cost::Integer, ::Type{T}, projectoptions, formulation::StaticSymbol=static(:hessian); elim=nothing) where T
     isempty(problem.variables) && throw(ArgumentError("The model has no variables"))
     (unfixed isa Integer || count(unfixed) == 1) && check_single_reduction(:project)
@@ -444,7 +444,7 @@ function projectoptimvars(k, problem::Model, unfixed, numthreads::StaticInt, sto
     isempty(methods(projectsetup)) && throw(ArgumentError("reduction = :project re-solves the eliminated variables with SecondOrderOptimization's optimizer: load it first (using SecondOrderOptimization)."))
     partition = partition_schur_problem(problem, unfixed, true, elim)
     check_determined(problem, partition)
-    return projectsetup(k, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T, projectoptions, formulation; elim)
+    return projectsetup(consumer, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T, projectoptions, formulation; elim)
 end
 
 # Under :project every eliminated variable is solved on its own, so each must be determined by its costs: at least as many
