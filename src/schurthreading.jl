@@ -38,8 +38,9 @@ function build_schur_thread_plan!(problem::Model, blockindices, nrblocks::Intege
     sortedkeys = Vector{Vector{Int}}(undef, nv)
     counts = zeros(Int, neblocks)
     for (i, vec) in enumerate(vecs)
-        keys = [eliminatedkey(c, blockindices, nrblocks) for c in vec]
-        sortkeys = [k == 0 ? typemax(Int) : k for k in keys]
+        # Int: concrete for a union of cost types, so the sort below is not a dynamic call (invalidated whenever a
+        # package, such as ChainRulesCore, adds a method to a function of Base)
+        sortkeys = Int[(k = eliminatedkey(c, blockindices, nrblocks); k == 0 ? typemax(Int) : k) for c in vec]
         perm = sortperm(sortkeys; alg=Base.Sort.MergeSort) # Stable
         permute!(vec, perm)
         sortedkeys[i] = sortkeys[perm]

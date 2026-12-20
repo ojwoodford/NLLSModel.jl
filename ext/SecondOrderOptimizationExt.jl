@@ -29,14 +29,14 @@ end
 # The Hessian formulation: `optimvars`, wrapped in a `HessianObjective`. For a static single-variable system the
 # linearization is handed over as values (`ValueLinearization` over the fold), so that the fold's values reach the
 # optimizer without the write into `g` and `H`; every other system is filled in place by `fdf!`.
-# `withhessiansetup` hands the setup to `k` (see `NLLSModel.withoptimvars`), so that a solve built and run in one call is
+# `withhessiansetup` hands the setup to `consumer` (see `NLLSModel.withoptimvars`), so that a solve built and run in one call is
 # inferred; `hessiansetup` returns it, for a `ModelWorkspace` to keep.
-withhessiansetup(k, model::Model, keywords::NamedTuple) = NLLSModel.withoptimvars(HessianSetupThen(k), model; keywords...)
+withhessiansetup(consumer, model::Model, keywords::NamedTuple) = NLLSModel.withoptimvars(HessianSetupThen(consumer), model; keywords...)
 hessiansetup(model::Model, keywords::NamedTuple) = withhessiansetup(identity, model, keywords)
 struct HessianSetupThen{K}
-    k::K
+    consumer::K
 end
-(h::HessianSetupThen)(f, fdf!, x0, H) = h.k(ModelSetup(HessianObjective(hessiancost(f, fdf!), hessianlinearization(fdf!); H), f, x0, fdf!))
+(h::HessianSetupThen)(f, fdf!, x0, H) = h.consumer(ModelSetup(HessianObjective(hessiancost(f, fdf!), hessianlinearization(fdf!); H), f, x0, fdf!))
 hessianlinearization(fdf!) = fdf!
 # The cost paired with a value linearization does not store the point in the model either (NLLSModel's src/optimize.jl)
 hessiancost(f, fdf!) = f
@@ -61,10 +61,11 @@ hessianlinearization(fdf!::NLLSModel.SingleVarCostGradHess{<:NLLSModel.UniVariat
 # The Jacobian formulation: the residual vector and the Jacobian, solved by the optimizer from the Jacobian prototype that
 # `optimvars_nls` returns (its type decides the linear system; the optimizer validates it against `linsolver`). A dense
 # Jacobian forced above `max_dense_bytes` is refused by `optimvars_nls` before it is allocated.
-# `withjacobiansetup` hands the setup to `k`, as `withhessiansetup` does. An `ArgumentError` raised while the setup is built
-# is prefixed; one raised by `k` (by the optimizer) is not, so `JacobianSetupThen` records that `k` was reached.
-function withjacobiansetup(k, model::Model, keywords::NamedTuple)
-    then = JacobianSetupThen(k, Ref(false))
+# `withjacobiansetup` hands the setup to `consumer`, as `withhessiansetup` does. An `ArgumentError` raised while the setup
+# is built is prefixed; one raised by `consumer` (by the optimizer) is not, so `JacobianSetupThen` records that `consumer`
+# was reached.
+function withjacobiansetup(consumer, model::Model, keywords::NamedTuple)
+    then = JacobianSetupThen(consumer, Ref(false))
     try
         # Projection evaluates its reduced system through the projected problem, not `optimvars_nls`'s functors
         keywords.reduction === :project && return NLLSModel.withprojectnls(ProjectJacobianThen(then), model; keywords...)
@@ -75,12 +76,12 @@ function withjacobiansetup(k, model::Model, keywords::NamedTuple)
 end
 jacobiansetup(model::Model, keywords::NamedTuple) = withjacobiansetup(identity, model, keywords)
 struct JacobianSetupThen{K}
-    k::K
+    consumer::K
     started::Base.RefValue{Bool}
 end
 function (j::JacobianSetupThen)(f, _, resjac!, x0, J)
     j.started[] = true
-    return j.k(ModelSetup(JacobianObjective(f, JacobianResJac(resjac!), J), f, x0, resjac!))
+    return j.consumer(ModelSetup(JacobianObjective(f, JacobianResJac(resjac!), J), f, x0, resjac!))
 end
 
 struct ProjectJacobianThen{K}
@@ -88,7 +89,7 @@ struct ProjectJacobianThen{K}
 end
 function (j::ProjectJacobianThen)(p, _, x0, J)
     j.then.started[] = true
-    return j.then.k(ModelSetup(JacobianObjective(p, p, J), p, x0, p))
+    return j.then.consumer(ModelSetup(JacobianObjective(p, p, J), p, x0, p))
 end
 
 # The start point of a stored setup, read from the model's variables as they are now: a single variable is the model's
@@ -223,7 +224,7 @@ function SecondOrderOptimization.optimize!(model::Model, options::OptimizationOp
     reduction === :project && (keywords = (; keywords..., projectoptions = options)) # the re-solves' options (item 10, D11)
     workspace isa ModelWorkspace && return optimize_cached!(model, options, formulation, keywords, callback, workspace)
     run = RunSetup(model, options, callback, workspace)
-    formulation === :jacobian && return withjacobiansetup(run, model, keywords)
+    formulation === :jacobian && return NLLSModel.barrier(withjacobiansetup, run, model, keywords)::OptimizationResult
     return withhessiansetup(run, model, keywords)
 end
 
@@ -357,7 +358,7 @@ copyvar(x) = ismutablevar(x) ? copy(x) : x
 # A copy of a vector of variables, of the same element type
 copyvars(v::AbstractVector) = (w = similar(v); for i in eachindex(v); w[i] = copyvar(v[i]); end; w)
 
-function NLLSModel.projectsetup(k, model::Model, unfixed, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int, min_work::Integer,
+function NLLSModel.projectsetup(consumer, model::Model, unfixed, numthreads::StaticInt, storage::Symbol, max_dense_bytes::Int, min_work::Integer,
         min_work_cost::Integer, ::Type{T}, projectoptions, formulation::StaticSymbol{FM}; elim = nothing) where {T, FM}
     partition = NLLSModel.partition_schur_problem(model, unfixed, true, elim)
     # The block order of :eliminate's Schur layout (BlockLinearSystems' `blockorder`), so that both see the retained
@@ -404,7 +405,7 @@ function NLLSModel.projectsetup(k, model::Model, unfixed, numthreads::StaticInt,
     p = ProjectedProblem(model, retained, eliminated, ffull, systems, plan, NLLSModel.immediate_ranges(model, plan, n),
         model.variables[order], copyvars(xe), copyvars(xe), copyvars(xr), false,
         resolveoptions(systems, something(projectoptions, OptimizationOptions())), Int(dynamic(numthreads)), 0, 0)
-    return k(p, p, xr, H)
+    return consumer(p, p, xr, H)
 end
 
 # The eliminated variables re-solved at the retained ones `x`, from the base set: the working set, tagged `x`

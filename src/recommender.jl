@@ -278,7 +278,7 @@ function rank_readings(J, p::Vector{Int}, sqrtd::Vector{Float64}, w::AbstractVec
     scaledproduct(w) = (v[p] .= w ./ sqrtd; J * v) # J D^-½ w, with w permuted into J's column order
     readings = [norm(scaledproduct(w))]
     for _ in 1:refinements
-        ls = setb!!(ls, view(J' * scaledproduct(w), p))
+        ls = setb!!(ls, view((J' * scaledproduct(w))::AbstractVector{Float64}, p)) # typed: J's type is not inferred
         ls, _ = solve!!(ls, linsolver) # The factorization that gave w, so it succeeds
         w = w .- sqrtd .* DampedLinearSolve.getx(ls)
         w = w ./ norm(w)

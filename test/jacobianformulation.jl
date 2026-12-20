@@ -196,13 +196,15 @@ fixture("frontdoor", "jacobianformulation", "jacobianproblems")
     # time, and the one call that hands the finished setup to the optimizer (`RunSetup`, a barrier that keeps the solve from
     # being compiled for every branch of the setup). Measured (2026-12-09): 6 224 bytes on Julia 1.13 and 6 368 on 1.10
     # (arm64), and 6 704 on Julia 1.10 in CI (x64), against 7 968 on 1.13 while the whole setup was dispatched at run time.
+    # The Jacobian formulation behind a barrier (it is compiled only when used) adds one call at run time: measured
+    # (2026-12-19, arm64) 6 544 bytes on Julia 1.13 and 6 912 on 1.10, against 6 304 and 6 448 before.
     @testset "without a workspace, a single static variable's setup is inferred: $T" for T in (Float64, Float32)
         model = singleproblem(SVector{3, Float64}, 3, 1)[1]
         start = copy(model.variables)
         options = OptimizationOptions(iterator=:levenbergmarquardt, maxiters=50)
         optimize!(model, options; formulation=:jacobian, numthreads=static(1), precision=T)
         copyto!(model.variables, start)
-        @test (@allocated optimize!(model, options; formulation=:jacobian, numthreads=static(1), precision=T)) <= 7168
+        @test (@allocated optimize!(model, options; formulation=:jacobian, numthreads=static(1), precision=T)) <= 7680
     end
 
     # NTP1: the front door hands over the Jacobian optimvars_nls chooses, dense or sparse
