@@ -156,7 +156,9 @@ end
 @noinline function optimize_newsetup!(model::Model, options, formulation::Symbol, keywords::NamedTuple, callback::CB, ws::ModelWorkspace) where CB
     s = newsetup(model, formulation, keywords)
     storesetup!(ws, NLLSModel.setupkey(model, keykeywords(formulation, keywords)), s)
-    return runsetup!(model, s, options, callback, ws.optimizer)
+    # Through a barrier: the new setup's type is not inferred, and a direct call was inferred for an abstract setup,
+    # compiling the whole optimizer for abstract types (invalidated whenever a package adds a method to a function of Base)
+    return NLLSModel.barrier(runsetup!, model, s, options, callback, ws.optimizer)::OptimizationResult
 end
 
 function storesetup!(ws::ModelWorkspace{K, S}, key, setup) where {K, S}
@@ -302,9 +304,12 @@ function SecondOrderOptimization.optimize!(model::Model, rec::OptimizationRecomm
         name in RECOMMENDATION_KEYWORDS && throw(ArgumentError("$name is set by the recommendation; to set it by hand, use optimize!(model, options; ...), starting from the call that displaying the recommendation prints."))
     end
     opts = OptimizationOptions(; iterator=rec.iterator, linsolver=rec.linsolver, options...)
-    return SecondOrderOptimization.optimize!(model, opts; formulation=rec.formulation, reduction=rec.reduction,
-        storage=rec.storage, unfixed=rec.unfixed, numthreads=rec.numthreads, max_dense_bytes=rec.max_dense_bytes,
-        callback, workspace, min_work, min_work_cost, precision)
+    # Through a barrier: the recommendation's values are not inferred, and a direct call was inferred for abstract
+    # keywords, compiling the whole optimizer for abstract types (invalidated whenever a package adds a method to a
+    # function of Base). The call dispatched at run time either way.
+    return Base.inferencebarrier(SecondOrderOptimization.optimize!)(model, opts; formulation=rec.formulation,
+        reduction=rec.reduction, storage=rec.storage, unfixed=rec.unfixed, numthreads=rec.numthreads,
+        max_dense_bytes=rec.max_dense_bytes, callback, workspace, min_work, min_work_cost, precision)::OptimizationResult
 end
 
 """
