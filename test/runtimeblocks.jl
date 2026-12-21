@@ -54,6 +54,9 @@ end
     NLLSModel.computeresjac(static(3), cost, a, b)
     first_call = @allocated NLLSModel.computeresjac(static(3), cost, a, b)
     @test first_call < 2000
+    # The result's type is inferred (only ForwardDiff's own call is made at run time), so the cost's gradient and Hessian
+    # are formed and added without a dispatch per cost at run time
+    @test (@inferred NLLSModel.computeresjac(static(3), cost, a, b)) isa Tuple{Vector{Float64}, Matrix{Float64}}
     res, jac = NLLSModel.computeresjac(static(3), cost, a, b)
     res_s, jac_s = NLLSModel.computeresjac(static(3), ChainRes{SVector{2, Float64}}(SVector(0.1, -0.2), 1, 2), SVector{2}(a), SVector{2}(b))
     @test collect(res) ≈ collect(res_s)

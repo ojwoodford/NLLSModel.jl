@@ -160,21 +160,30 @@ function computeresjacdynamic(varflags, residual::AbstractResidual, vars)
 
     f = bindleadingargs(computeresjachelper, varflags, residual, vars)
     key = (typeof(f), totalnumvars, M)
-    buffers = get!(() -> makedynamicbuffers(f, residual, vars, totalnumvars, M), adcache(), key)
-    # Called through a barrier: the buffers' type is not inferred (they come from an untyped cache), and a direct call was
-    # inferred for an abstract type, compiling ForwardDiff's code for abstract arrays, which is invalidated whenever a
-    # package (ChainRulesCore) adds a method to a function of Base. At run time the call was dynamic either way.
-    return barrier(runDynamicAD, f, buffers)
+    T = eltype(residual)
+    # The buffers' element type is known, so their residual and Jacobian are concrete; only the ForwardDiff result and
+    # configuration are not (their chunk size is a run-time choice), and only ForwardDiff's call is made through a
+    # barrier, on concrete types. So the result here is inferred, and ForwardDiff's code is never compiled for abstract
+    # arrays.
+    buffers = get!(() -> makedynamicbuffers(f, residual, vars, totalnumvars, M), adcache(), key)::DynamicADBuffers{T}
+    return runDynamicAD(f, buffers, nres(residual))
 end
 
-function runDynamicAD(f, b::DynamicADBuffers)
-    if b.scalar
-        result = ForwardDiff.gradient!(b.result, f, b.x, b.config)
-        return DiffResults.value(result), DiffResults.gradient(result)'
+# `M`, the residual's length: a static length other than 1 rules the scalar case out at compile time, so the result is
+# one concrete type
+function runDynamicAD(f, b::DynamicADBuffers{T}, M) where T
+    if maybescalar(M) && b.scalar
+        # The value is a number, so ForwardDiff returns a new result rather than filling this one
+        result = barrier(dynamicgradient!, f, b)
+        return DiffResults.value(result)::T, (DiffResults.gradient(result)::Vector{T})'
     end
-    ForwardDiff.jacobian!(b.result, f, b.x, b.config)
+    barrier(dynamicjacobian!, f, b)
     return b.res, b.jac
 end
+maybescalar(::StaticInt{M}) where M = M == 1
+maybescalar(::Integer) = true
+dynamicgradient!(f, b) = ForwardDiff.gradient!(b.result, f, b.x, b.config)
+dynamicjacobian!(f, b) = (ForwardDiff.jacobian!(b.result, f, b.x, b.config); nothing)
 
 computeresjachelper(varflags, residual, vars, x) = computeresidual(residual, updatevars(vars, varflags, x)...) 
 
