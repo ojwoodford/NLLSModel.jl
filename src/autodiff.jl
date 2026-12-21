@@ -117,73 +117,116 @@ function widebuffers(residual, ::Type{T}, M::Int, n::Int) where T
     return get!(() -> (zeros(T, M), zeros(T, M, n)), cache, (typeof(residual), M, n))::Tuple{Vector{T}, Matrix{T}}
 end
 
-# Buffers and ForwardDiff configuration for dynamically-sized autodiff, cached per task (so threads never share them).
-# The residual and Jacobian returned from `computeresjacdynamic` are the buffers themselves (a `Vector` and a `Matrix`, or
-# a number and the adjoint of a gradient vector for a scalar residual): valid until the next call on the same task with
-# the same residual type, variable count and function.
-struct DynamicADBuffers{T, R, C}
-    scalar::Bool       # Whether computeresidual returns a number (rather than a vector)
-    x::Vector{T}       # The evaluation point (always zero)
-    res::Vector{T}     # Residual (vector case)
-    jac::Matrix{T}     # Jacobian (vector case)
+# Run-time-sized autodiff: ForwardDiff with its configuration and buffers cached per task (so threads never share them),
+# and the chunk size fixed at DYNAMIC_AD_CHUNK rather than chosen at run time from the number of variables. The types of
+# the configuration and the buffers then depend only on the function differentiated and the element type, so the cache
+# lookup is asserted to a concrete type and the whole path is inferred, with no dispatch at run time, and one method is
+# compiled per function rather than one per chunk size. ForwardDiff (to 1.5 at least) refuses a chunk longer than its
+# input, so an input of fewer than DYNAMIC_AD_CHUNK variables is padded with zeros to that length: `updatevars` reads only
+# the first n entries (each variable its own slice), so the padding's derivatives are zero; they are computed, in the
+# same single pass, and dropped. Above DYNAMIC_AD_CHUNK variables nothing is padded, and ForwardDiff takes chunks of that
+# size. The value 8 is a starting value, not tuned: it keeps every input of up to 8 variables in one pass (ForwardDiff's
+# own choice is the input's length up to 12, then a divisor-balanced chunk of at most 12). A set of chunk sizes, chosen
+# by n with a branch per size, was measured too: faster on small Hessians, but every size is compiled on first use.
+const DYNAMIC_AD_CHUNK = 8
+dynamicadlength(n::Int) = max(n, DYNAMIC_AD_CHUNK)
+dynamicadchunk() = ForwardDiff.Chunk{DYNAMIC_AD_CHUNK}()
+
+# Jacobian of a residual vector. `jac` is the first n columns of `jacpad` (column-major, so its first entries), copied
+# out of it, or the same array when nothing is padded.
+struct DynamicJacBuffers{T, R, C}
+    x::Vector{T}       # The evaluation point, padded (always zero)
+    res::Vector{T}     # Residual
+    jacpad::Matrix{T}  # Jacobian, with a column for each padded entry: ForwardDiff writes here
+    jac::Matrix{T}     # Jacobian
     result::R
     config::C
 end
-
-function adcache()
-    return get!(() -> Dict{Any, Any}(), task_local_storage(), :nllsmodel_adcache)::Dict{Any, Any}
-end
-
-function makedynamicbuffers(f, residual, vars, totalnumvars, M)
-    T = eltype(residual)
-    x = zeros(T, totalnumvars)
-    # Scalar residuals are differentiated as gradients, which needs computeresidual to return a number
-    r0 = computeresidual(residual, vars...)
-    if M == 1 && r0 isa Number
-        result = DiffResults.GradientResult(x)
-        return DynamicADBuffers(true, x, T[], Matrix{T}(undef, 0, 0), result, ForwardDiff.GradientConfig(f, x))
-    end
+function makejacbuffers(f, ::Type{T}, n::Int, M::Int) where T
+    x = zeros(T, dynamicadlength(n))
     res = zeros(T, M)
-    jac = zeros(T, M, totalnumvars)
-    result = DiffResults.DiffResult(res, (jac,))
-    return DynamicADBuffers(false, x, res, jac, result, ForwardDiff.JacobianConfig(f, x))
+    jacpad = zeros(T, M, length(x))
+    jac = length(x) == n ? jacpad : zeros(T, M, n)
+    return DynamicJacBuffers(x, res, jacpad, jac, DiffResults.DiffResult(res, (jacpad,)),
+                             ForwardDiff.JacobianConfig(f, x, dynamicadchunk()))
 end
 
-# Automatic dynamically-sized Jacobian computation
+# Gradient of a residual that is a number. `grad` is the first n entries of the result's gradient, copied out of it, or
+# the result's own gradient when nothing is padded.
+struct DynamicGradBuffers{T, R, C}
+    x::Vector{T}       # The evaluation point, padded (always zero)
+    grad::Vector{T}    # Gradient
+    result::R
+    config::C
+end
+function makegradbuffers(f, ::Type{T}, n::Int, ::Int) where T
+    x = zeros(T, dynamicadlength(n))
+    result = DiffResults.GradientResult(x)
+    grad = length(x) == n ? DiffResults.gradient(result) : zeros(T, n)
+    return DynamicGradBuffers(x, grad, result, ForwardDiff.GradientConfig(f, x, dynamicadchunk()))
+end
+
+# The concrete type of the buffers that `make` builds for `f` and element type `T`: with the chunk size a constant, it
+# depends on nothing else. (Should inference ever fail to give a concrete type, the assertions below are only weaker.)
+bufferstype(make::F, f, ::Type{T}) where {F, T} = Core.Compiler.return_type(make, Tuple{typeof(f), Type{T}, Int, Int})
+
+# The per-task cache of buffers of type B (one buffers type per function, so a concrete dictionary), keyed by the number
+# of variables and the residual length. The caches are found by the identity of B (an IdDict: hashing a type, or
+# comparing two, is slow)
+dynamiccache(::Type{B}) where B = get!(() -> Dict{NTuple{2, Int}, B}(), adcache(), B)::Dict{NTuple{2, Int}, B}
+adcache() = get!(() -> IdDict{Any, Any}(), task_local_storage(), :nllsmodel_adcache)::IdDict{Any, Any}
+
+# Automatic dynamically-sized Jacobian computation. The residual and Jacobian returned are the cached buffers themselves
+# (a `Vector` and a `Matrix`, or for a scalar residual a number and the adjoint of a gradient `Vector`): valid until the
+# next call on the same task with the same function, variable count and residual length.
 function computeresjacdynamic(varflags, residual::AbstractResidual, vars)
     # Perform dynamic (i.e. variable size vector) auto-differentiation
     eltype(residual) != Any || noeltype(residual)
+    T = eltype(residual)
 
     # Compute the number of free variables
-    totalnumvars = dynamic(computetotalnumvars(varflags, vars))
+    n = dynamic(computetotalnumvars(varflags, vars))
     M = dynamic(nres(residual))
 
     f = bindleadingargs(computeresjachelper, varflags, residual, vars)
-    key = (typeof(f), totalnumvars, M)
-    T = eltype(residual)
-    # The buffers' element type is known, so their residual and Jacobian are concrete; only the ForwardDiff result and
-    # configuration are not (their chunk size is a run-time choice), and only ForwardDiff's call is made through a
-    # barrier, on concrete types. So the result here is inferred, and ForwardDiff's code is never compiled for abstract
-    # arrays.
-    buffers = get!(() -> makedynamicbuffers(f, residual, vars, totalnumvars, M), adcache(), key)::DynamicADBuffers{T}
-    return runDynamicAD(f, buffers, nres(residual))
-end
-
-# `M`, the residual's length: a static length other than 1 rules the scalar case out at compile time, so the result is
-# one concrete type
-function runDynamicAD(f, b::DynamicADBuffers{T}, M) where T
-    if maybescalar(M) && b.scalar
-        # The value is a number, so ForwardDiff returns a new result rather than filling this one
-        result = barrier(dynamicgradient!, f, b)
-        return DiffResults.value(result)::T, (DiffResults.gradient(result)::Vector{T})'
+    BJ = bufferstype(makejacbuffers, f, T)
+    if maybescalar(nres(residual))
+        # A residual of length 1 may return a number, differentiated as a gradient: decided on the first call, from the
+        # value computeresidual returns, so the buffers are one of two concrete types (a union split here)
+        BG = bufferstype(makegradbuffers, f, T)
+        cache = dynamiccache(Union{BG, BJ})
+        b = get(cache, (n, M), nothing)
+        if b === nothing
+            b = M == 1 && computeresidual(residual, vars...) isa Number ? makegradbuffers(f, T, n, M) : makejacbuffers(f, T, n, M)
+            cache[(n, M)] = b
+        end
+        b isa BG && return dynamicgradient!(f, b)
+        return dynamicjacobian!(f, b::BJ)
     end
-    barrier(dynamicjacobian!, f, b)
-    return b.res, b.jac
+    # A static length other than 1 rules the scalar case out at compile time
+    cache = dynamiccache(BJ)
+    b = get(cache, (n, M), nothing)
+    if b === nothing
+        b = makejacbuffers(f, T, n, M)
+        cache[(n, M)] = b
+    end
+    return dynamicjacobian!(f, b)
 end
 maybescalar(::StaticInt{M}) where M = M == 1
 maybescalar(::Integer) = true
-dynamicgradient!(f, b) = ForwardDiff.gradient!(b.result, f, b.x, b.config)
-dynamicjacobian!(f, b) = (ForwardDiff.jacobian!(b.result, f, b.x, b.config); nothing)
+
+function dynamicjacobian!(f, b::DynamicJacBuffers)
+    ForwardDiff.jacobian!(b.result, f, b.x, b.config)
+    b.jac === b.jacpad || copyto!(b.jac, 1, b.jacpad, 1, length(b.jac))
+    return b.res, b.jac
+end
+function dynamicgradient!(f, b::DynamicGradBuffers{T}) where T
+    # The value is a number, so ForwardDiff returns a new result rather than filling this one
+    result = ForwardDiff.gradient!(b.result, f, b.x, b.config)
+    g = DiffResults.gradient(result)
+    b.grad === g || copyto!(b.grad, 1, g, 1, length(b.grad))
+    return DiffResults.value(result)::T, b.grad'
+end
 
 computeresjachelper(varflags, residual, vars, x) = computeresidual(residual, updatevars(vars, varflags, x)...) 
 

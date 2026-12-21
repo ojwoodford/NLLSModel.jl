@@ -172,6 +172,11 @@ tests need.
 
 Costs not on the full static path use ForwardDiff with run-time sized buffers, cached per task. `MAX_STATIC_VAR`,
 `MAX_STATIC_JAC` and `MAX_STATIC_ROWS` are starting values that have not been tuned; they are constants in `src/NLLSModel.jl`.
+For a residual whose sizes are known only at run time, ForwardDiff's chunk size is not chosen from the number of variables `n` but
+fixed, at `DYNAMIC_AD_CHUNK` (8, in `src/autodiff.jl`), and an input shorter than the chunk is padded with zeros, whose
+derivatives are dropped. This makes the configuration's type independent of `n`, so the path is inferred, with no
+dispatch at run time per cost, and each cost is compiled for one chunk size whatever its sizes. 8 is a starting value,
+not tuned.
 A scalar residual (`nres == 1`) with a run-time sized variable uses an outer-product kernel.
 
 With one unfixed variable whose size `n` is static and at most 12, the linear system is static (an `MMatrix` and an
