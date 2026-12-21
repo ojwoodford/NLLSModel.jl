@@ -47,6 +47,7 @@ end
     for i in 1:6, j in i+1:6
         addcost!(model, BranchRange(sqrt(sum(abs2, pts[i] - pts[j])), i, j))
     end
+    start = copy(model.variables)
     # The default solve: the Hessian formulation, no elimination, a dense system, Float64
     r = optimize!(model, OptimizationOptions(; maxiters = 3); numthreads = static(1))
     @test r.bestcost < r.startcost
@@ -57,7 +58,9 @@ end
     @test specializedon(NM.sparse_optimvars, BranchResidual) == 0
     # The branch it took was compiled
     @test specializedon(NM.dense_optimvars, BranchResidual) > 0
-    # Each branch, once taken, is compiled and solves
+    # Each branch, once taken, is compiled and solves, from the same start (the first solve can end at the minimum, which
+    # leaves the second nothing to reduce)
+    copyto!(model.variables, start)
     r = optimize!(model, OptimizationOptions(; maxiters = 3); numthreads = static(1), storage = :sparse)
     @test r.bestcost < r.startcost
     @test specializedon(NM.sparse_optimvars, BranchResidual) > 0
