@@ -176,7 +176,9 @@ For a residual whose sizes are known only at run time, ForwardDiff's chunk size 
 fixed, at `DYNAMIC_AD_CHUNK` (8, in `src/autodiff.jl`), and an input shorter than the chunk is padded with zeros, whose
 derivatives are dropped. This makes the configuration's type independent of `n`, so the path is inferred, with no
 dispatch at run time per cost, and each cost is compiled for one chunk size whatever its sizes. 8 is a starting value,
-not tuned.
+not tuned. The Hessian of a general cost (not a residual) with run-time sizes is not padded, since
+its work grows with the square of the chunk: it uses ForwardDiff's own chunk for `n`, with the configuration and result
+cached per task, at the price of one dispatch at run time per cost.
 A scalar residual (`nres == 1`) with a run-time sized variable uses an outer-product kernel.
 
 With one unfixed variable whose size `n` is static and at most 12, the linear system is static (an `MMatrix` and an

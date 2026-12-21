@@ -27,7 +27,7 @@ NLLSModel.varindices(::NoEltypeCost) = SVector(1)
 NLLSModel.computecost(::NoEltypeCost, x) = sum(abs2, x)
 
 # Run-time-sized autodiff (ForwardDiff with the chunk DYNAMIC_AD_CHUNK, the input padded up to it). On one `Vector`
-# variable of run-time length: a residual of the same length, and a scalar residual (a number)
+# variable of run-time length: a residual of the same length, a scalar residual (a number), and a cost (the Hessian path)
 struct RtRes <: NLLSModel.AbstractResidual
     len::Int
 end
@@ -44,6 +44,12 @@ NLLSModel.varindices(::RtScalar) = SVector(1)
 NLLSModel.vartypes(::Type{RtScalar}) = Tuple{Vector{Float64}}
 NLLSModel.computeresidual(::RtScalar, x) = sum(abs2, x) * x[1]
 Base.eltype(::RtScalar) = Float64
+struct RtCost <: NLLSModel.AbstractCost end
+NLLSModel.ndeps(::RtCost) = static(1)
+NLLSModel.varindices(::RtCost) = SVector(1)
+NLLSModel.vartypes(::Type{RtCost}) = Tuple{Vector{Float64}}
+NLLSModel.computecost(::RtCost, x) = sum(j -> x[j]^3 * x[mod1(j + 1, length(x))], eachindex(x)) + sum(abs2, x)
+Base.eltype(::RtCost) = Float64
 
 # A residual of run-time length on two Float64 variables: the run-time-sized path with nothing that allocates in the
 # residual or the variables' update, so the path itself must not allocate. Returning a vector, or (length 1) a number.

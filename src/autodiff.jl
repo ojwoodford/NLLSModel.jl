@@ -126,8 +126,8 @@ end
 # the first n entries (each variable its own slice), so the padding's derivatives are zero; they are computed, in the
 # same single pass, and dropped. Above DYNAMIC_AD_CHUNK variables nothing is padded, and ForwardDiff takes chunks of that
 # size. The value 8 is a starting value, not tuned: it keeps every input of up to 8 variables in one pass (ForwardDiff's
-# own choice is the input's length up to 12, then a divisor-balanced chunk of at most 12). A set of chunk sizes, chosen
-# by n with a branch per size, was measured too: faster on small Hessians, but every size is compiled on first use.
+# own choice is the input's length up to 12, then a divisor-balanced chunk of at most 12). The Hessian of a general cost
+# does not use this (see computehessiandynamic, below).
 const DYNAMIC_AD_CHUNK = 8
 dynamicadlength(n::Int) = max(n, DYNAMIC_AD_CHUNK)
 dynamicadchunk() = ForwardDiff.Chunk{DYNAMIC_AD_CHUNK}()
@@ -254,7 +254,40 @@ function computecostgradhess(varflags, cost::AbstractCost, vars...)
     if dynamic(is_static(totalnumvars)) && totalnumvars <= MAX_STATIC_VAR
         return computehessian(costfunc, zeros(SVector{dynamic(totalnumvars), eltype(cost)}))
     end
-    return computehessian(costfunc, zeros(eltype(cost), dynamic(totalnumvars)))
+    return computehessiandynamic(costfunc, eltype(cost), dynamic(totalnumvars))
+end
+
+# Run-time-sized Hessian of a general cost (a residual's comes from its Jacobian instead). Unlike the Jacobian path, the
+# chunk is ForwardDiff's own choice for n, and the input is not padded: the Hessian's work grows with the square of the
+# chunk (nested duals, (C+1)^2 numbers each), so padding to a fixed chunk was measured 1.8 to 5 times slower for n <= 6,
+# and 1.6 times at n = 12. The configuration's type then depends on n, so each call makes one run-time dispatch, on the cached
+# buffers' type: a deliberate exception to the rule that hot loops have none (measured at 20 to 40 ns, against 170 ns
+# and more for the call), agreed for this path. The configuration and result are cached per task (so threads never
+# share them), by function and n; the gradient and Hessian returned are the result's own arrays, valid until the next
+# call on the same task with the same function and n. The result type is asserted, so callers are inferred.
+struct DynamicHessBuffers{T, R, C}
+    x::Vector{T}       # The evaluation point (always zero)
+    result::R
+    config::C
+end
+function makehessbuffers(f, ::Type{T}, n::Int) where T
+    x = zeros(T, n)
+    result = DiffResults.HessianResult(x)
+    return DynamicHessBuffers(x, result, ForwardDiff.HessianConfig(f, result, x))
+end
+function computehessiandynamic(f::F, ::Type{T}, n::Int) where {F, T}
+    # The buffers' types vary with n, so the cache holds them untyped, one per function and element type
+    cache = get!(() -> Dict{Int, Any}(), adcache(), Tuple{typeof(computehessiandynamic), F, T})::Dict{Int, Any}
+    b = get(cache, n, nothing)
+    if b === nothing
+        b = makehessbuffers(f, T, n)
+        cache[n] = b
+    end
+    return dynamichessian!(f, b)::Tuple{T, Vector{T}, Matrix{T}} # The run-time dispatch
+end
+function dynamichessian!(f, b::DynamicHessBuffers{T}) where T
+    result = ForwardDiff.hessian!(b.result, f, b.x, b.config)
+    return T(DiffResults.value(result)), DiffResults.gradient(result)::Vector{T}, DiffResults.hessian(result)::Matrix{T}
 end
 
 computegradhesshelper(varflags, residual, vars, x) = computecost(residual, updatevars(vars, varflags, x)...)
