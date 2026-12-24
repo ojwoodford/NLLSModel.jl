@@ -41,14 +41,72 @@ constantweight(kernel::Scaled, ::Union{True, Bool}) = islinearkernel(kernel)
 @inline dynamicconstant(cost)::Bool = dynamic(hasconstanthessian(cost))
 
 # The property of an evaluator `fdf!` that `optimvars` returns: the model's, for the systems whose optimizer takes a
-# constant Hessian (a static single-variable one), and static(false) for any other
+# constant Hessian (every one but those that eliminate variables), and static(false) for any other
+const ConstantHessianFDF = Union{SingleVarCostGradHess, MultiVarDenseFDF, MultiVarSparseFDF}
 @inline constanthessian(fdf!) = static(false)
-@inline constanthessian(fdf!::SingleVarCostGradHess{<:UniVariateLSstatic}) = constanthessian(fdf!.problem.costs)
+@inline constanthessian(fdf!::ConstantHessianFDF) = constanthessian(fdf!.problem.costs)
 # The same with the model's property already known (`optimizesingles!`: the whole model's, for each variable's sub-model)
 @inline constanthessian(fdf!, known::StaticBool) = static(false)
-@inline constanthessian(fdf!::SingleVarCostGradHess{<:UniVariateLSstatic}, known::StaticBool) = known
+@inline constanthessian(fdf!::ConstantHessianFDF, known::StaticBool) = known
 
 # Calls `consumer(static(property))`: with a property known only at run time, one branch for each value, so that what is
 # built from it is inferred in both
 @inline withstatic(consumer, known::StaticBool) = consumer(known)
 @inline withstatic(consumer, known::Bool) = known ? consumer(static(true)) : consumer(static(false))
+
+# ---- the gradient alone, for a system that is not static (a static one's is `staticgradfold`)
+
+# Stands for a linear system whose Hessian is not wanted, in the accumulation of one cost (`costgradhess!`): the system's
+# layout `x` and a gradient. Nothing reads a cost's Hessian (a residual's is lazy, so it is not computed).
+struct GradientSystem{X}
+    x::X
+    b::Vector{Float64}
+end
+const UniVariateGradient = GradientSystem{UniVariateLSdynamic_x}
+getoffsets(block, sys::UniVariateGradient) = univariateoffsets(varindices(block), sys.x.varindex)
+getoffsets(block, sys::GradientSystem) = @inbounds(sys.x.blockindices[varindices(block)])
+function updatesymlinearsystem!(sys::UniVariateGradient, g::AbstractVector, H, vars, varflags, blockindices)
+    b = sys.b
+    @inbounds @simd for i in 1:length(b)
+        b[i] += g[i]
+    end # COV_EXCL_LINE
+    return nothing
+end
+updatesymlinearsystem!(sys::GradientSystem, g::AbstractVector, H, vars, varflags, blockindices) =
+    updateb!(sys.b, g, map(nvars, vars), varflags, sys.x.boffsets, blockindices)
+
+# The cost, and the gradient set in `g`. The costs are summed in the order of the full evaluation, one thread or several.
+function costgrad!(g::Vector{Float64}, linsystem::LinearSystem, vars, costs::CostStruct)::Float64
+    return sum(bindleadingargs(costgradhess!, GradientSystem(linsystem.x, fill!(g, 0.0)), vars), costs; init=0.0)
+end
+function costgrad!(g::AbstractVector, linsystem::LinearSystem, vars, costs::CostStruct)::Float64
+    b = getb(linsystem)
+    c = costgrad!(b, linsystem, vars, costs)
+    copyto!(g, b)
+    return c
+end
+# On several threads into the gradients of the threads' copies of the system, whose Hessians are left as they are
+function costgrad!(g::AbstractVector, linsystem::LinearSystemShared{F, V, N}, vars, costs::CostStruct)::Float64 where {F, V, N}
+    args = threadargs((linsystem, vars, costs))
+    GC.@preserve linsystem vars costs begin
+        @batch for taskid in 1:N
+            linsystem_, vars_, costs_ = fromthreadargs(args)
+            sys = GradientSystem(linsystem_.x, fill!(linsystem_.ls[taskid].b, 0.0))
+            linsystem_.costs[taskid] = costgradhess_chunk!(sys, vars_, costs_, N, taskid)
+        end # COV_EXCL_LINE
+        # The tree reduction of the full evaluation, of the gradients alone
+        n = N
+        while n > 1
+            n_ = (n + 1) >> 1
+            m = n - n_
+            @batch for taskid in 1:m
+                linsystem_ = fromthreadargs(args)[1]
+                linsystem_.ls[taskid].b .+= linsystem_.ls[taskid + n_].b
+                linsystem_.costs[taskid] += linsystem_.costs[taskid + n_]
+            end # COV_EXCL_LINE
+            n = n_
+        end
+    end
+    copyto!(g, linsystem.ls[1].b)
+    return linsystem.costs[1]
+end

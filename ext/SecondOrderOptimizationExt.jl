@@ -560,6 +560,7 @@ struct SinglesChunk{M, O, C, P, H}
     max_dense_bytes::Int
     constant::H
 end
+SinglesChunk(model, options, costsof, precision, max_dense_bytes) = SinglesChunk(model, options, costsof, precision, max_dense_bytes, static(false))
 function (s::SinglesChunk)(chunk)
     sub = submodel(s.model)
     return optimizerun!(sub, s.model, s.options, chunk, s.costsof, s.precision, s.max_dense_bytes, emptyresult(s.options), s.constant)
@@ -568,7 +569,7 @@ submodel(model::Model{VT, CT}) where {VT, CT} = Model{VT, CT}(model.variables)
 
 # A threaded run: the tasks' results summed in task order, the run's total time its elapsed (wall-clock) time; the other
 # times stay summed over the variables
-function threadedrun!(model::Model, options, run, costsof, precision, max_dense_bytes::Int, ntasks::Int, constant)
+function threadedrun!(model::Model, options, run, costsof, precision, max_dense_bytes::Int, ntasks::Int, constant = static(false))
     t0 = time_ns()
     results = Vector{OptimizationResult}(undef, ntasks)
     NLLSModel.singles_threaded!(SinglesChunk(model, options, costsof, precision, max_dense_bytes, constant), run, results)

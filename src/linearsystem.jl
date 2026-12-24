@@ -329,10 +329,6 @@ function BlockLinearSystems.zero!(linsystem::Union{LinearSystem, LinearSystemSha
 end
 
 getoffsets(block, linsystem::MultiVariateLS) = @inbounds(linsystem.x.blockindices[varindices(block)])
-function getoffsets(block, linsystem::UniVariateLS)
-    varind = varindices(block)
-    if isa(varind, Number)
-        return SVector(UInt(varind == linsystem.x.varindex))
-    end
-    return convert.(UInt, varind .== linsystem.x.varindex)
-end
+getoffsets(block, linsystem::UniVariateLS) = univariateoffsets(varindices(block), linsystem.x.varindex)
+univariateoffsets(varind::Number, varindex) = SVector(UInt(varind == varindex))
+univariateoffsets(varind, varindex) = convert.(UInt, varind .== varindex)

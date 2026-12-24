@@ -544,9 +544,9 @@ the type, and between solves; it must not change within one.
 
 With a kernel that weights every residual alike ([`NoRobust`](@ref), or [`Scaled`](@ref) of it) the residual's
 Gauss-Newton Hessian is then constant ([`hasconstanthessian`](@ref)). Where every cost of a model has a constant Hessian,
-`optimize!` computes it once per solve, and only the gradient after that. This applies to one unfixed variable of a
-static size, and to each such variable of [`optimizesingles!`](@ref), by the Hessian formulation; other solves ignore the
-declaration.
+`optimize!` computes it once per solve, and only the gradient after that, and `:newton` and `:dogleg` factorize it once.
+This applies to the Hessian formulation, dense or sparse, and to [`optimizesingles!`](@ref). A solve that eliminates
+variables (`reduction = :eliminate` or `:project`), or that uses the Jacobian formulation, ignores the declaration.
 
 The promise is not checked. A wrong one gives wrong steps, without an error: the steps are those of the Hessian at the
 start point. Test it, by comparing `computeresjac` at two values of the variables:

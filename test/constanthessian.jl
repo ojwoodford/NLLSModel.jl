@@ -8,6 +8,8 @@ fixture("constanthessian")
 ch_property(model) = NLLSModel.constanthessian(model.costs)
 ch_solve_allocs(model, options, workspace, x0) = (model.variables[1] = x0; @allocated optimize!(model, options; unfixed = 1, numthreads = static(1), workspace))
 
+ch_gradient_allocs(fdf!, g, x) = @allocated fdf!(g, nothing, x)
+
 @testset "constanthessian.jl" begin
     J = SMatrix{2, 3}(0.4, 0.1, -0.3, 1.0, 0.2, 0.5)
     @testset "the traits" begin
@@ -42,15 +44,19 @@ ch_solve_allocs(model, options, workspace, x0) = (model.variables[1] = x0; @allo
         # An empty vector of a declared type does not count against it; a model of no cost type has nothing to declare
         @test ch_property(ch_model(declared, scaled[1:0])) === true && ch_property(ch_model(declared[1:0])) === static(true)
         @test ch_property(Model(CH_V, Union{})) === static(false)
-        # The objective: declared, undeclared, and undeclared again where the system is not a static single-variable one
+        # The objective: declared, undeclared, and declared too for several variables, dense or sparse, but not where
+        # variables are eliminated
         @test ch_objective(ch_model(declared)).constanthessian === static(true)
         @test ch_objective(ch_model(undeclared)).constanthessian === static(false)
         for costs in (declared, undeclared)
             setup = optimvars(ch_model(costs); unfixed = 1, numthreads = static(1))
             @test (@inferred CHExt.HessianSetupThen(identity)(setup...)).obj isa HessianObjective
         end
-        two = ch_model(declared; vars = [CH_TRUTH, CH_TRUTH])
-        @test NLLSModel.constanthessian(optimvars(two)[2]) === static(false)
+        for (_, build, kw) in CH_SYSTEMS, D in (true, false)
+            @test NLLSModel.constanthessian(optimvars(build(D); kw...)[2]) === static(D)
+        end
+        eliminated = ch_chain(true)
+        @test NLLSModel.constanthessian(optimvars(eliminated; reduction = :eliminate, eliminate = [i % 5 == 0 for i in 1:20])[2]) === static(false)
     end
 
     @testset "the gradient alone: $name, $T" for (name, build) in CH_MODELS, T in (Float64, Float32)
@@ -84,6 +90,42 @@ ch_solve_allocs(model, options, workspace, x0) = (model.variables[1] = x0; @allo
         end
     end
 
+    # The systems that are not static: a dynamic single variable's, and the dense and the sparse one of several variables
+    @testset "the gradient alone: $name, $T" for (name, build, kw) in CH_SYSTEMS, T in (Float64, Float32)
+        model = build(true)
+        f, fdf!, x0, H = optimvars(model; numthreads = static(1), precision = T, kw...)
+        n = isnothing(H) ? sum(length, x0) : size(H, 1)
+        H = isnothing(H) ? zeros(n, n) : H
+        g = zeros(n)
+        c = fdf!(g, H, x0)
+        kept = copy(H)
+        g1 = fill(NaN, n)
+        @test isapprox(fdf!(g1, nothing, x0), c; rtol = 1e-14) && isapprox(g1, g; rtol = 1e-13)
+        g2 = view(fill(NaN, n + 1), 2:n+1)      # not the system's own type of gradient
+        @test isapprox(fdf!(g2, nothing, x0), c; rtol = 1e-14) && isapprox(g2, g; rtol = 1e-13)
+        @test isequal(H, kept)
+    end
+
+    @testset "a solve: $name, :$it, $T" for (name, build, kw) in CH_SYSTEMS, it in (:newton, :dogleg, :levenbergmarquardt), T in (Float64, Float32)
+        options = OptimizationOptions(iterator = it)
+        solve(model; workspace = nothing) = optimize!(model, options; numthreads = static(1), precision = T, workspace, kw...)
+        a, b = build(true), build(false)
+        x0 = deepcopy(a.variables)
+        r, s = solve(a), solve(b)
+        @test isapprox(ch_flat(a.variables), ch_flat(b.variables); rtol = 1e-6) && r.niterations > 2 && abs(r.niterations - s.niterations) <= 1
+        # One workspace, and another Hessian between two solves
+        ws = ModelWorkspace(a, options; numthreads = static(1), precision = T, kw...)
+        @test ws.setup.obj.constanthessian === static(true)
+        for seed in (1, 5, 1)
+            other = build(true; seed)
+            foreach((d, o) -> d .= o, values(a.costs), values(other.costs))
+            a.variables .= deepcopy(x0)
+            r = solve(a; workspace = ws)
+            s = solve(other)
+            @test isequal(a.variables, other.variables) && ch_counts(r) == ch_counts(s)
+        end
+    end
+
     @testset "allocation" begin
         for (name, build) in CH_MODELS[[2, 4, 5]], it in (:dogleg, :levenbergmarquardt)
             model, options = build(true), OptimizationOptions(iterator = it)
@@ -91,6 +133,13 @@ ch_solve_allocs(model, options, workspace, x0) = (model.variables[1] = x0; @allo
             x0 = model.variables[1]
             ch_solve_allocs(model, options, ws, x0)
             @test ch_solve_allocs(model, options, ws, x0) == 0
+        end
+        # The gradient alone allocates nothing for the dense and sparse systems of several variables
+        for (name, build, kw) in CH_SYSTEMS[2:5]
+            f, fdf!, x0, H = optimvars(build(true); numthreads = static(1), kw...)
+            g = zeros(sum(length, x0))
+            ch_gradient_allocs(fdf!, g, x0)
+            @test ch_gradient_allocs(fdf!, g, x0) == 0
         end
     end
 
@@ -144,6 +193,23 @@ ch_solve_allocs(model, options, workspace, x0) = (model.variables[1] = x0; @allo
             @test all(isapprox.(a.variables, b.variables; rtol = 1e-10)) && all(isapprox.(a.variables, Ref(CH_TRUTH); rtol = 1e-5))
             @test abs(r.niterations - s.niterations) <= 1
         end
+        # Variables of a run-time length
+        function longsingles(D)
+            model = Model(Vector{Float64}, CHLong{D})
+            for i in 1:6
+                addvariable!(model, ch_longtruth(5) .+ i / 4)
+            end
+            rng = MersenneTwister(11)
+            for i in 1:6, _ in 1:4
+                J = randn(rng, 4, 5)
+                addcost!(model, CHLong{D}(J, ch_bend(J * ch_longtruth(5)), i))
+            end
+            return model
+        end
+        a, b = longsingles(true), longsingles(false)
+        r = optimizesingles!(a, OptimizationOptions(iterator = :dogleg), 1:6; numthreads = static(threads))
+        s = optimizesingles!(b, OptimizationOptions(iterator = :dogleg), 1:6; numthreads = static(threads))
+        @test all(isapprox.(a.variables, b.variables; rtol = 1e-6)) && abs(r.niterations - s.niterations) <= 1
         # Two variables in a cost: with one held, the other's Hessian is constant too
         pairs(D) = (rng = MersenneTwister(9); ch_model([CHPair{D}(SMatrix{2, 3}(ch_jac(rng, 2)), SMatrix{2, 3}(ch_jac(rng, 2)), randn(rng, SVector{2}), SVector(1, 2)) for _ in 1:20];
             vars = [CH_V(1, 2, 3), CH_V(-1, 0, 1)]))

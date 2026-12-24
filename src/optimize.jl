@@ -78,7 +78,12 @@ end
     return staticfold!(g, H, f.linsystem, f.problem.variables, f.problem.costs)
 end
 
-# The gradient alone, for a constant Hessian (`HessianObjective`'s `constanthessian`)
+# The gradient alone, for a constant Hessian (`HessianObjective`'s `constanthessian`): a dynamic system's by
+# src/constanthessian.jl, a static one's by its fold
+@inline function (f::SingleVarCostGradHess{<:UniVariateLSdynamic})(g, ::Nothing, x)
+    @inbounds f.problem.variables[f.unfixed] = x
+    return costgrad!(g, f.linsystem, f.problem.variables, f.problem.costs)
+end
 @inline function (f::SingleVarCostGradHess{<:UniVariateLSstatic})(g, ::Nothing, x)
     @inbounds f.problem.variables[f.unfixed] = x
     c, g_ = staticgradfold(f.linsystem, f.problem.variables, f.problem.costs)
@@ -208,6 +213,10 @@ end
     end
     return c
 end
+
+# The gradient alone, for a constant Hessian
+@inline (f::Union{MultiVarDenseFDF, MultiVarSparseFDF})(g::AbstractVector, ::Nothing, vars) =
+    costgrad!(g, f.linsystem, sync_unfixed_vars!(f.problem, f.unfixed_inds, vars), f.problem.costs)
 
 # A gradient that is not a Vector{Float64} (a view, another element type) cannot be the system's own gradient: the costs
 # accumulate into a vector of Float64, copied into it at the end

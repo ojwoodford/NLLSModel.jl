@@ -100,5 +100,60 @@ function ch_objective(model; kw...)
     return CHExt.HessianSetupThen(identity)(f, fdf!, x0, H).obj
 end
 
+# Of one variable whose length is known at run time, `n` long, with a Jacobian of a run-time number of rows
+struct CHLong{D} <: AbstractResidual
+    J::Matrix{Float64}
+    y::Vector{Float64}
+    var::Int
+end
+CHLong{D}(J, y) where D = CHLong{D}(J, y, 1)
+ndeps(::CHLong) = static(1)
+nres(r::CHLong) = length(r.y)
+varindices(r::CHLong) = SVector(r.var)
+vartypes(::Type{<:CHLong}) = Tuple{Vector{Float64}}
+computeresidual(r::CHLong, x) = ch_bend(r.J * x) - r.y
+computeresjac(varflags, r::CHLong, x) = computeresidual(r, x), r.J
+hasconstantjacobian(::Type{CHLong{D}}) where D = D
+Base.eltype(::CHLong) = Float64
+ch_longtruth(n) = [sin(2.0i) for i in 1:n]
+function ch_long(D; n = 20, ncosts = 12, seed = 1)
+    rng = MersenneTwister(seed)
+    model = Model(Vector{Float64}, CHLong{D})
+    addvariable!(model, ch_longtruth(n) .+ 2 .* randn(MersenneTwister(2), n))
+    for k in 1:ncosts
+        J = 0.3 * randn(rng, 4 + k % 3, n)
+        addcost!(model, CHLong{D}(J, ch_bend(J * ch_longtruth(n))))
+    end
+    return model
+end
+# Of `nv` variables: a chain of `CHPair`s, each variable tied to the next and to the third after it, and a prior on each
+ch_chaintruth(i) = CH_V(sin(i), cos(2i), sin(3i + 1))
+function ch_chain(D; nv = 20, copies = 2, seed = 1)
+    rng = MersenneTwister(seed)
+    jac() = SMatrix{2, 3}(ch_jac(rng, 2))
+    model = Model(CH_V, Union{CHPair{D}, CHStatic{D, NoRobust}})
+    rngx = MersenneTwister(2)
+    foreach(i -> addvariable!(model, ch_chaintruth(i) + randn(rngx, CH_V)), 1:nv)
+    for _ in 1:copies, i in 1:nv, k in (1, 3)
+        i + k <= nv || continue
+        J1, J2 = jac(), jac()
+        addcost!(model, CHPair{D}(J1, J2, ch_bend(J1 * ch_chaintruth(i) + J2 * ch_chaintruth(i + k)), SVector(i, i + k)))
+    end
+    for i in 1:nv, _ in 1:2
+        J = jac()
+        addcost!(model, CHStatic{D, NoRobust}(J, ch_bend(J * ch_chaintruth(i)), i, NoRobust()))
+    end
+    return model
+end
+# The systems that are not static, by name: the model, and the keywords that choose the system
+const CH_SYSTEMS = (
+    ("one long variable", ch_long, (;)),
+    ("several variables, dense", ch_chain, (; storage = :dense, reduction = :none)),
+    ("several variables, sparse", ch_chain, (; storage = :sparse, reduction = :none)),
+    ("several variables, some fixed, dense", ch_chain, (; storage = :dense, reduction = :none, unfixed = [i % 5 != 2 for i in 1:20])),
+    ("several variables, some fixed, sparse", ch_chain, (; storage = :sparse, reduction = :none, unfixed = [i % 5 != 2 for i in 1:20])),
+)
+ch_flat(vars) = reduce(vcat, vars)
+
 # The numbers of a solve that must not depend on the declaration
 ch_counts(r) = (r.niterations, r.costcomputations, r.gradientcomputations, r.linearsolves, r.termination)
