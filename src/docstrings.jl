@@ -534,6 +534,54 @@ computes each entry when it is read; index it, or `collect` it, for a stored cop
 function computecostgradhess end
 
 """
+    hasconstantjacobian(::Type{<:AbstractResidual}) -> Bool
+
+Whether the Jacobian that [`computeresjac`](@ref) returns for a residual of this type is the same matrix at **every**
+value of its variables, whichever of them are unfixed. `false` by default. A method for your residual type that returns
+`true` promises it: for a residual that is linear in its variables, or one whose `computeresjac` returns a fixed
+approximation of the derivative, as an inverse-compositional image alignment's does. It may differ between residuals of
+the type, and between solves; it must not change within one.
+
+With a kernel that weights every residual alike ([`NoRobust`](@ref), or [`Scaled`](@ref) of it) the residual's
+Gauss-Newton Hessian is then constant ([`hasconstanthessian`](@ref)). Where every cost of a model has a constant Hessian,
+`optimize!` computes it once per solve, and only the gradient after that. This applies to one unfixed variable of a
+static size, and to each such variable of [`optimizesingles!`](@ref), by the Hessian formulation; other solves ignore the
+declaration.
+
+The promise is not checked. A wrong one gives wrong steps, without an error: the steps are those of the Hessian at the
+start point. Test it, by comparing `computeresjac` at two values of the variables:
+
+# Example
+```julia
+NLLSModel.hasconstantjacobian(::Type{<:MyLinearResidual}) = true
+
+varflags = static(1)   # the first variable unfixed
+@test computeresjac(varflags, residual, x1)[2] == computeresjac(varflags, residual, x2)[2]
+```
+"""
+function hasconstantjacobian end
+
+"""
+    hasconstanthessian(cost::AbstractCost) -> StaticBool or Bool
+
+Whether the Hessian that [`computecostgradhess`](@ref) returns for `cost` is the same matrix at every value of its
+variables, whichever of them are unfixed. For an [`AbstractResidual`](@ref) it follows from
+[`hasconstantjacobian`](@ref) and the kernel, which is what to declare: it is true for a constant Jacobian with a kernel
+that weights every residual alike, and never for an [`AbstractAdaptiveResidual`](@ref). For any other cost the default is
+`static(false)`; a method for your cost type that returns `static(true)` promises it, for a cost that is quadratic in its
+variables. As with `hasconstantjacobian`, a wrong promise gives wrong steps, without an error.
+
+Return a `StaticBool` where the type decides: a model with a cost type that returns `static(false)` takes no notice of the
+others, at no cost.
+
+# Example
+```julia
+NLLSModel.hasconstanthessian(::MyQuadraticCost) = static(true)
+```
+"""
+function hasconstanthessian end
+
+"""
     NLPLSModel(problem::Model; unfixed=nothing, numthreads=StaticInt(Threads.nthreads()), reduction=:auto, eliminate=nothing, storage=:auto, min_work=$MIN_WORK_PER_THREAD_HESSIAN, min_work_cost=$MIN_WORK_PER_THREAD_COST, precision=Float64, name="NLPLSModel")
 
 Wraps a [`Model`](@ref) as an `NLPModels.AbstractNLPModel` for use with general

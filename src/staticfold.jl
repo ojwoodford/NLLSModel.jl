@@ -79,6 +79,14 @@ end
 end
 @inline addsum(acc::StaticSum{N, T, L}, g, H) where {N, T, L} = StaticSum{N, T, L}(addgrad(acc.g, g), addhess(acc.H, H, Val(N)))
 
+# The gradient alone, for a Hessian that does not change (src/constanthessian.jl): the same fold, in which nothing reads
+# a cost's Hessian (a residual's is lazy, so it is not computed)
+struct StaticGradSum{N}
+    g::SVector{N, Float64}
+end
+@inline addsum(acc::StaticGradSum{N}, g, H) where N = StaticGradSum{N}(addgrad(acc.g, g))
+@inline zerogradsum(::LinearSystem{UniVariateLSstatic_x{N}, <:UniVariateLSstatic_ls{N}}) where N = StaticGradSum{N}(zero(SVector{N, Float64}))
+
 # ---- one cost: the counterparts of costgradhess! and gradhesshelper!, returning (cost, sum)
 @inline function foldcost(acc, ls, vars, cost)
     blockind = getoffsets(cost, ls)
@@ -152,6 +160,12 @@ end
     return nothing
 end
 
+# A task's sum into its own copy of the system, and one copy added to another: of a gradient alone, `b` alone
+@inline writesum!(ls, acc::StaticSum) = writesum!(ls.b, ls.A, acc)
+@inline writesum!(ls, acc::StaticGradSum) = (copyto!(ls.b, acc.g); nothing)
+@inline addcopy!(::typeof(zerosum), dest, src) = add!(dest, src)
+@inline addcopy!(::typeof(zerogradsum), dest, src) = (dest.b .+= src.b; nothing)
+
 # ---- the evaluation
 function staticfold!(g, H, ls::LinearSystem, vars, costs::CostStruct)::Float64
     c, acc = foldcosts(zerosum(ls), ls, vars, costs)
@@ -172,6 +186,16 @@ function staticfold(ls::LinearSystemShared, vars, costs::CostStruct)
     return c, SVector(ls.ls[1].b), SMatrix(ls.ls[1].A)
 end
 
+# The cost and the gradient alone, as values: the same bits as `staticfold`'s
+@inline function staticgradfold(ls::LinearSystem, vars, costs::CostStruct)
+    c, acc = foldcosts(zerogradsum(ls), ls, vars, costs)
+    return c, acc.g
+end
+function staticgradfold(ls::LinearSystemShared, vars, costs::CostStruct)
+    c = staticfold_shared!(ls, vars, costs, zerogradsum)
+    return c, SVector(ls.ls[1].b)
+end
+
 # On several threads: each task folds its chunk of every cost vector and writes it once into its own copy of the
 # system; the copies are summed as on the in-place path. Each copy holds both triangles, so the sum needs no mirror.
 function staticfold!(g, H, ls::LinearSystemShared{F, V, N}, vars, costs::CostStruct)::Float64 where {F, V, N}
@@ -185,14 +209,15 @@ function staticfold!(g, H, ls::LinearSystemShared{F, V, N}, vars, costs::CostStr
     copyto!(H, ls.ls[1].A)
     return c
 end
-function staticfold_shared!(linsystem::LinearSystemShared{F, V, N}, vars, costs::CostStruct)::Float64 where {F, V, N}
+# `zerosum_` is the sum each task starts from: `zerosum`, or `zerogradsum` for the gradient alone
+function staticfold_shared!(linsystem::LinearSystemShared{F, V, N}, vars, costs::CostStruct, zerosum_::Z=zerosum)::Float64 where {F, V, N, Z}
     args = threadargs((linsystem, vars, costs))
     GC.@preserve linsystem vars costs begin
         @batch for taskid in 1:N
             linsystem_, vars_, costs_ = fromthreadargs(args)
             ls = LinearSystem(linsystem_, taskid)
-            c, acc = foldcosts(zerosum(ls), ls, vars_, costs_, bindleadingargs(ithchunk, N, taskid))
-            writesum!(ls.ls.b, ls.ls.A, acc)
+            c, acc = foldcosts(Z.instance(ls), ls, vars_, costs_, bindleadingargs(ithchunk, N, taskid))
+            writesum!(ls.ls, acc)
             linsystem_.costs[taskid] = c
         end # COV_EXCL_LINE
         # The tree reduction of the in-place path (costgradhess! of a LinearSystemShared), unchanged
@@ -202,7 +227,7 @@ function staticfold_shared!(linsystem::LinearSystemShared{F, V, N}, vars, costs:
             m = n - n_
             @batch for taskid in 1:m
                 linsystem_ = fromthreadargs(args)[1]
-                add!(linsystem_.ls[taskid], linsystem_.ls[taskid + n_])
+                addcopy!(Z.instance, linsystem_.ls[taskid], linsystem_.ls[taskid + n_])
                 linsystem_.costs[taskid] += linsystem_.costs[taskid + n_]
             end # COV_EXCL_LINE
             n = n_

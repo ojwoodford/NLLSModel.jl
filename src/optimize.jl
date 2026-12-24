@@ -78,6 +78,14 @@ end
     return staticfold!(g, H, f.linsystem, f.problem.variables, f.problem.costs)
 end
 
+# The gradient alone, for a constant Hessian (`HessianObjective`'s `constanthessian`)
+@inline function (f::SingleVarCostGradHess{<:UniVariateLSstatic})(g, ::Nothing, x)
+    @inbounds f.problem.variables[f.unfixed] = x
+    c, g_ = staticgradfold(f.linsystem, f.problem.variables, f.problem.costs)
+    copyto!(g, g_)
+    return c
+end
+
 # The static system's linearization as values, `(cost, g, H) = f(x)`, from the functor `optimvars` returns: the
 # SecondOrderOptimization extension wraps it in a ValueLinearization, so that the fold's values reach the optimizer
 # without being written into `g` and `H` (improvements.md item 19, stage 3)
@@ -94,6 +102,16 @@ end
     f = v.fdf!
     @inbounds f.problem.variables[f.unfixed] = x
     return staticfold(f.linsystem, f.problem.variables, f.problem.costs)
+end
+# The cost and the gradient alone, for a constant Hessian
+@inline function (v::SingleVarValueFold{<:SingleVarCostGradHess{<:LinearSystem}})(x, ::Nothing)
+    f = v.fdf!
+    return staticgradfold(f.linsystem, HeldVars(f.problem.variables, x, Int(f.unfixed)), f.problem.costs)
+end
+@inline function (v::SingleVarValueFold)(x, ::Nothing)
+    f = v.fdf!
+    @inbounds f.problem.variables[f.unfixed] = x
+    return staticgradfold(f.linsystem, f.problem.variables, f.problem.costs)
 end
 # The cost that goes with it: the same sum as `SingleVarCostFunc`, the point held out on one thread
 struct SingleVarValueCost{F <: SingleVarCostFunc}

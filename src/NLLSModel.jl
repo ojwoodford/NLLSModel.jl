@@ -52,6 +52,7 @@ export recommendoptimizer, OptimizationRecommendation
 export AbstractCost, AbstractResidual, AbstractAdaptiveResidual
 export ndeps, nres, varindices, vartypes, adaptivekernel
 export computeresidual, computeresjac, computecost, computecostgradhess
+export hasconstantjacobian, hasconstanthessian
 
 # Built-in error residuals
 export SimpleError2, SimpleError3, SimpleError4, generatemeasurement
@@ -122,6 +123,7 @@ include("singlesthreading.jl")
 include("keywords.jl")
 include("flatvars.jl")
 include("optimize.jl")
+include("constanthessian.jl")
 include("immediatereduction.jl")
 include("modelworkspace.jl")
 include("jacobian_system.jl")

@@ -8,7 +8,7 @@ const PUBLIC_NAMES = sort([
     :Model, :ModelWorkspace, :NLLSModel, :NLLSNLSModel, :NLPLSModel, :NoRobust, :OptimizationRecommendation, :Scaled,
     :SimpleError2, :SimpleError3, :SimpleError4,
     :adaptivekernel, :addcost!, :addvariable!, :computecost, :computecostgradhess, :computeresidual, :computeresjac,
-    :cost, :flat_optimvars_nls, :generatemeasurement, :islinear, :ndeps, :nres,
+    :cost, :flat_optimvars_nls, :generatemeasurement, :hasconstanthessian, :hasconstantjacobian, :islinear, :ndeps, :nres,
     :optimizerobustifier, :optimizerobustifier!, :optimizesingles!, :optimvars, :optimvars_nls, :recommendoptimizer, :robustify, :robustifydcost, :robustifydkernel, :robustkernel,
     :subproblem, :subproblem!, :syncvars!, :varindices, :vartypes, :withlogvolume,
 ])
