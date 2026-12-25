@@ -18,14 +18,18 @@ Base.isempty(ws::ModelWorkspace) = isnothing(ws.setup)
 
 # A hash of everything about a model's structure that its setup is built from: the number, types and sizes of the
 # variables (a type decides `iseliminable`, so the partition), and for each cost its variables and, for a residual, its
-# number of rows. Values are not hashed: the setup reads them from the model at each evaluation.
+# number of rows. Values are not hashed (but for `propertyhash`): the setup reads them from the model at each evaluation.
 function structurehash(model::Model)
     h = hash(length(model.variables))
     for v in model.variables
         h = hash(dynamic(nvars(v)), hash(typeof(v), h))
     end
-    return costshash(h, values(model.costs)...)
+    return propertyhash(costshash(h, values(model.costs)...), constanthessian(model.costs))
 end
+# Whether the model's Hessian is constant (src/constanthessian.jl), where that depends on the costs' values; where the
+# types decide it, it is part of the model's type
+@inline propertyhash(h::UInt, ::StaticBool) = h
+@inline propertyhash(h::UInt, constant::Bool) = hash(constant, h)
 @inline costshash(h::UInt) = h
 @inline costshash(h::UInt, costs::Vector, rest...) = costshash(costvechash(hash(length(costs), h), costs), rest...)
 function costvechash(h::UInt, costs::Vector{C}) where C

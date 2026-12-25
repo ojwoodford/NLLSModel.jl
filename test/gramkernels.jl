@@ -391,6 +391,10 @@ end
         NLLSModel.jtr_plain!(jp, J, r); NLLSModel.jtr_turbo!(jt, J, r)
         @test isapprox(Float64.(jp), gu; rtol=tol, atol=tol * max(1, maximum(abs, gu)))
         @test isapprox(jp, jt; rtol=10tol, atol=10tol * max(1, maximum(abs, jt)))
+        if M == 8 # `jtr!` routes a short static residual to the static columns
+            js = NLLSModel.jtr!(zeros(T, n), J, SVector{8, T}(r))
+            @test isapprox(Float64.(js), gu; rtol=tol, atol=tol * max(1, maximum(abs, gu)))
+        end
     end
 end
 

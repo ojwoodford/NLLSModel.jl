@@ -79,39 +79,39 @@ end
 end
 @inline addsum(acc::StaticSum{N, T, L}, g, H) where {N, T, L} = StaticSum{N, T, L}(addgrad(acc.g, g), addhess(acc.H, H, Val(N)))
 
+# The gradient alone, for a Hessian that does not change (src/constanthessian.jl): the same fold, in which nothing reads
+# a cost's Hessian (a residual's is lazy, so it is not computed)
+struct StaticGradSum{N}
+    g::SVector{N, Float64}
+end
+@inline addsum(acc::StaticGradSum{N}, g, H) where N = StaticGradSum{N}(addgrad(acc.g, g))
+@inline zerogradsum(::LinearSystem{UniVariateLSstatic_x{N}, <:UniVariateLSstatic_ls{N}}) where N = StaticGradSum{N}(zero(SVector{N, Float64}))
+
 # ---- one cost: the counterparts of costgradhess! and gradhesshelper!, returning (cost, sum)
-@inline function foldcost(acc, ls, vars, cost)
-    blockind = getoffsets(cost, ls)
-    return foldhelper(acc, cost, costvars(cost, vars), computevarflags(blockind))
+# One variable is unfixed: a branch per position it can have in the cost's tuple evaluates the cost, the flags (one bit, that
+# position's) and the tuple being constants of the branch. The sums are added to once, after the branches, and are not
+# handed to any call, so that they stay in registers.
+@inline function foldcost(acc::S, ls, vars, cost) where S
+    position = foldposition(ls, vars, cost)
+    position == 0 && return fixedcost(cost, vars), acc
+    return foldresult(acc, foldeval(cost, vars, position, ndeps(cost)))::Tuple{Float64, S}
 end
-# With the variable held out of the vector (src/costvars.jl): one branch per position of the variable in the cost's
-# tuple, where the flags (one bit, that position's) and the tuple are constants of the branch
-@inline function foldcost(acc::S, ls, held::HeldVars, cost) where S
-    position = heldposition(varindices(cost), held.unfixed)
-    return dispatchposition(bindleadingargs(heldfoldhelper, acc, cost, held), cost, position)::Tuple{Float64, S}
+@inline foldposition(ls, vars, cost) = heldposition(varindices(cost), Int(ls.x.varindex))
+@inline foldposition(ls, held::HeldVars, cost) = heldposition(varindices(cost), held.unfixed)   # src/costvars.jl
+@generated function foldeval(cost, vars, position::Int, ::StaticInt{NV}) where NV
+    branch(P) = :(computecostgradhess(StaticInt{$(1 << (P - 1))}(), cost, foldvars(cost, vars, StaticInt{$P}())...))
+    chain = foldr((P, rest) -> :(position == $P ? $(branch(P)) : $rest), 1:NV-1; init = branch(NV))
+    return Expr(:block, Expr(:meta, :inline), chain)
 end
-@inline heldfoldhelper(acc, cost, held, position::StaticInt{P}) where P =
-    foldhelper(acc, cost, costvars(cost, held, position), StaticInt{1 << (P - 1)}())
-@noinline heldfoldhelper(acc, cost, held, ::StaticInt{0}) = foldhelper(acc, cost, costvars(cost, held.vars), static(0))
-@inline function foldhelper(acc::S, cost, vars, varflags::StaticInt) where S
-    # The result handed over whole, as in gradhesshelper!: where it is not inferred, one dispatch on the concrete tuple
-    return foldresult(acc, computecostgradhess(varflags, cost, vars...))::Tuple{Float64, S}
-end
+@inline foldvars(cost, vars, position) = costvars(cost, vars)
+@inline foldvars(cost, held::HeldVars, position) = costvars(cost, held, position)
 @inline foldresult(acc, (c, g, H)) = (Float64(c), addsum(acc, g, H))
-function foldhelper(acc, cost, vars, ::StaticInt{0})
+@noinline function fixedcost(cost, vars)
     @warn "A cost for which all variables are fixed is being optimized. Remove such cost functions from the cost to avoid redundant computation, using the subproblem() method." maxlog=1
-    return Float64(computecost(cost, vars...)), acc
+    return Float64(computecost(cost, fixedvars(cost, vars)...))
 end
-@inline function foldhelper(acc::S, cost, vars, varflags::Integer) where S
-    nv = ndeps(cost)
-    maxflags = static(2 ^ dynamic(nv) - 1)
-    varflags == maxflags && return foldhelper(acc, cost, vars, maxflags)
-    if nv <= 5
-        # Value dispatch on the varflags, the accumulator passed through and the same type returned
-        return sirbsdispatch(static(0), maxflags - static(1), varflags, bindleadingargs(foldhelper, acc, cost, vars))::Tuple{Float64, S}
-    end
-    return foldhelper(acc, cost, vars, static(varflags))::Tuple{Float64, S}
-end
+fixedvars(cost, vars) = costvars(cost, vars)
+fixedvars(cost, held::HeldVars) = costvars(cost, held.vars)
 
 # ---- the costs of one vector: Base's mapreduce_impl for `sum`, so the cost is summed as `sum` sums it
 const FOLD_BLOCK = 1024 # Base.pairwise_blocksize
@@ -152,6 +152,12 @@ end
     return nothing
 end
 
+# A task's sum into its own copy of the system, and one copy added to another: of a gradient alone, `b` alone
+@inline writesum!(ls, acc::StaticSum) = writesum!(ls.b, ls.A, acc)
+@inline writesum!(ls, acc::StaticGradSum) = (copyto!(ls.b, acc.g); nothing)
+@inline addcopy!(::typeof(zerosum), dest, src) = add!(dest, src)
+@inline addcopy!(::typeof(zerogradsum), dest, src) = (dest.b .+= src.b; nothing)
+
 # ---- the evaluation
 function staticfold!(g, H, ls::LinearSystem, vars, costs::CostStruct)::Float64
     c, acc = foldcosts(zerosum(ls), ls, vars, costs)
@@ -172,6 +178,16 @@ function staticfold(ls::LinearSystemShared, vars, costs::CostStruct)
     return c, SVector(ls.ls[1].b), SMatrix(ls.ls[1].A)
 end
 
+# The cost and the gradient alone, as values: the same bits as `staticfold`'s
+@inline function staticgradfold(ls::LinearSystem, vars, costs::CostStruct)
+    c, acc = foldcosts(zerogradsum(ls), ls, vars, costs)
+    return c, acc.g
+end
+function staticgradfold(ls::LinearSystemShared, vars, costs::CostStruct)
+    c = staticfold_shared!(ls, vars, costs, zerogradsum)
+    return c, SVector(ls.ls[1].b)
+end
+
 # On several threads: each task folds its chunk of every cost vector and writes it once into its own copy of the
 # system; the copies are summed as on the in-place path. Each copy holds both triangles, so the sum needs no mirror.
 function staticfold!(g, H, ls::LinearSystemShared{F, V, N}, vars, costs::CostStruct)::Float64 where {F, V, N}
@@ -185,14 +201,15 @@ function staticfold!(g, H, ls::LinearSystemShared{F, V, N}, vars, costs::CostStr
     copyto!(H, ls.ls[1].A)
     return c
 end
-function staticfold_shared!(linsystem::LinearSystemShared{F, V, N}, vars, costs::CostStruct)::Float64 where {F, V, N}
+# `zerosum_` is the sum each task starts from: `zerosum`, or `zerogradsum` for the gradient alone
+function staticfold_shared!(linsystem::LinearSystemShared{F, V, N}, vars, costs::CostStruct, zerosum_::Z=zerosum)::Float64 where {F, V, N, Z}
     args = threadargs((linsystem, vars, costs))
     GC.@preserve linsystem vars costs begin
         @batch for taskid in 1:N
             linsystem_, vars_, costs_ = fromthreadargs(args)
             ls = LinearSystem(linsystem_, taskid)
-            c, acc = foldcosts(zerosum(ls), ls, vars_, costs_, bindleadingargs(ithchunk, N, taskid))
-            writesum!(ls.ls.b, ls.ls.A, acc)
+            c, acc = foldcosts(Z.instance(ls), ls, vars_, costs_, bindleadingargs(ithchunk, N, taskid))
+            writesum!(ls.ls, acc)
             linsystem_.costs[taskid] = c
         end # COV_EXCL_LINE
         # The tree reduction of the in-place path (costgradhess! of a LinearSystemShared), unchanged
@@ -202,7 +219,7 @@ function staticfold_shared!(linsystem::LinearSystemShared{F, V, N}, vars, costs:
             m = n - n_
             @batch for taskid in 1:m
                 linsystem_ = fromthreadargs(args)[1]
-                add!(linsystem_.ls[taskid], linsystem_.ls[taskid + n_])
+                addcopy!(Z.instance, linsystem_.ls[taskid], linsystem_.ls[taskid + n_])
                 linsystem_.costs[taskid] += linsystem_.costs[taskid + n_]
             end # COV_EXCL_LINE
             n = n_

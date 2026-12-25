@@ -69,6 +69,8 @@ computeresidual
 computeresjac
 computecost
 computecostgradhess
+hasconstantjacobian
+hasconstanthessian
 SimpleError2
 SimpleError3
 SimpleError4

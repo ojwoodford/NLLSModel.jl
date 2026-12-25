@@ -205,3 +205,6 @@ several threads at once:
 NLLSModel depends directly on `LoopVectorization.jl` (for the `@turbo` kernel), alongside `BlockLinearSystems.jl`,
 `FastNorm.jl`, `ForwardDiff.jl`, `Polyester.jl`, `OptimizationVariableInterface.jl` and `SIRBSDispatch.jl`.
 
+## Use of AI
+
+Much of this package's code and documentation was written with Claude Code, and reviewed by the maintainer.

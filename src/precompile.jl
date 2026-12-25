@@ -67,7 +67,6 @@ function computeresjac(::StaticInt{1}, r::PrecompileRow, x)
     r.u .= x .- r.p
     return 0.5 * sum(abs2, r.u) - r.d, r.u'
 end
-Base.eltype(::PrecompileRow) = Float64
 
 # m rows: a Vector, and a Matrix; a kernel of its own
 struct PrecompileRows{K} <: AbstractResidual
@@ -97,7 +96,6 @@ function computeresjac(::StaticInt{1}, r::PrecompileRows, x)
     end
     return r.r, r.J
 end
-Base.eltype(::PrecompileRows) = Float64
 
 # As PrecompileRows{NoRobust}, differentiated at run time: one row returns a number, several a Vector
 struct PrecompileRowsAD <: AbstractResidual
@@ -145,7 +143,6 @@ function computeresjac(varflags, r::PrecompilePair, a, b)
     end
     return r.r, r.J
 end
-Base.eltype(::PrecompilePair) = Float64
 
 # An adaptive residual: the kernel, then a Vector of 3; an SVector residual and a Matrix Jacobian
 struct PrecompileAdaptive{K} <: AbstractAdaptiveResidual
@@ -163,7 +160,6 @@ function computeresjac(varflags, r::PrecompileAdaptive, x)
     r.jac[2, 1] = 0.0;  r.jac[2, 2] = 0.0;  r.jac[2, 3] = 1.0
     return computeresidual(r, x), r.jac
 end
-Base.eltype(::PrecompileAdaptive) = Float64
 
 const PrecompileHuber = typeof(Huber2oKernel(1.0))
 

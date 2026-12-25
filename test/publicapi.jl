@@ -5,7 +5,7 @@ fixture("publicapi")
 
 @testset "Public API" begin
     @test sort(names(NLLSModel)) == PUBLIC_NAMES
-    @test length(PUBLIC_NAMES) == 51
+    @test length(PUBLIC_NAMES) == 53
     @testset "docstring: $name" for name in PUBLIC_NAMES
         @test hasdocstring(NLLSModel, name)
     end

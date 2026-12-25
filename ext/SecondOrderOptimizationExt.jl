@@ -36,7 +36,10 @@ hessiansetup(model::Model, keywords::NamedTuple) = withhessiansetup(identity, mo
 struct HessianSetupThen{K}
     consumer::K
 end
-(h::HessianSetupThen)(f, fdf!, x0, H) = h.consumer(ModelSetup(HessianObjective(hessiancost(f, fdf!), hessianlinearization(fdf!); H), f, x0, fdf!))
+(h::HessianSetupThen)(f, fdf!, x0, H) =
+    NLLSModel.withstatic(constant -> h.consumer(ModelSetup(modelobjective(f, fdf!, H, constant), f, x0, fdf!)), NLLSModel.constanthessian(fdf!))
+# `constant`: whether the Hessian is the same at every point (NLLSModel's src/constanthessian.jl), a `StaticBool`
+modelobjective(f, fdf!, H, constant) = HessianObjective(hessiancost(f, fdf!), hessianlinearization(fdf!); H, constanthessian = constant)
 hessianlinearization(fdf!) = fdf!
 # The cost paired with a value linearization does not store the point in the model either (NLLSModel's src/optimize.jl)
 hessiancost(f, fdf!) = f
@@ -527,43 +530,49 @@ function NLLSModel.optimizesingles!(model::Model{VT, CT}, options::OptimizationO
         precision::Type=Float64, max_dense_bytes::Integer=MAX_DENSE_BYTES, numthreads=StaticInt(Threads.nthreads())) where {VT, CT}
     NLLSModel.check_precision(precision)
     indices = NLLSModel.singlesindices(model, variables)
+    isempty(indices) && return emptyresult(options)
+    return NLLSModel.withstatic(constant -> solvesingles!(model, options, indices, precision, Int(max_dense_bytes), Int(dynamic(numthreads)), constant),
+                                NLLSModel.constanthessian(model.costs))
+end
+# `constant`: whether the model's Hessian is, and so each variable's, a `StaticBool`
+function solvesingles!(model::Model{VT, CT}, options, indices, precision, max_dense_bytes::Int, nthreads::Int, constant) where {VT, CT}
     result = emptyresult(options)
-    isempty(indices) && return result
     costsof = NLLSModel.costsbyvariable(model)
-    nthreads = Int(dynamic(numthreads))
     nthreads > 1 && NLLSModel.singlesshared(model, indices) && (nthreads = 1)
     sub = Model{VT, CT}(model.variables) # Shares the variables with the model; the costs of one variable at a time
     for run in NLLSModel.singlesruns(model, indices)
         ntasks = nthreads > 1 ? NLLSModel.singlestasks(NLLSModel.singleswork(model, run, costsof), nthreads, length(run)) : 1
         if ntasks <= 1
-            result = optimizerun!(sub, model, options, run, costsof, precision, Int(max_dense_bytes), result)
+            result = optimizerun!(sub, model, options, run, costsof, precision, max_dense_bytes, result, constant)
         else
-            result += threadedrun!(model, options, run, costsof, precision, Int(max_dense_bytes), ntasks)
+            result += threadedrun!(model, options, run, costsof, precision, max_dense_bytes, ntasks, constant)
         end
     end
     return result
 end
 
 # One task's chunk of a threaded run: a sub-model, linear system and workspace of its own
-struct SinglesChunk{M, O, C, P}
+struct SinglesChunk{M, O, C, P, H}
     model::M
     options::O
     costsof::C
     precision::P
     max_dense_bytes::Int
+    constant::H
 end
+SinglesChunk(model, options, costsof, precision, max_dense_bytes) = SinglesChunk(model, options, costsof, precision, max_dense_bytes, static(false))
 function (s::SinglesChunk)(chunk)
     sub = submodel(s.model)
-    return optimizerun!(sub, s.model, s.options, chunk, s.costsof, s.precision, s.max_dense_bytes, emptyresult(s.options))
+    return optimizerun!(sub, s.model, s.options, chunk, s.costsof, s.precision, s.max_dense_bytes, emptyresult(s.options), s.constant)
 end
 submodel(model::Model{VT, CT}) where {VT, CT} = Model{VT, CT}(model.variables)
 
 # A threaded run: the tasks' results summed in task order, the run's total time its elapsed (wall-clock) time; the other
 # times stay summed over the variables
-function threadedrun!(model::Model, options, run, costsof, precision, max_dense_bytes::Int, ntasks::Int)
+function threadedrun!(model::Model, options, run, costsof, precision, max_dense_bytes::Int, ntasks::Int, constant = static(false))
     t0 = time_ns()
     results = Vector{OptimizationResult}(undef, ntasks)
-    NLLSModel.singles_threaded!(SinglesChunk(model, options, costsof, precision, max_dense_bytes), run, results)
+    NLLSModel.singles_threaded!(SinglesChunk(model, options, costsof, precision, max_dense_bytes, constant), run, results)
     r = results[1]
     for t in 2:ntasks
         r += results[t]
@@ -580,18 +589,19 @@ emptyresult(options::OptimizationOptions) = OptimizationResult(0.0, 0.0, UInt64(
 
 # One run: the setup is built for the run's first variable, on its costs (selected again in the loop, so that the loop
 # holds for any run)
-function optimizerun!(sub::Model, model::Model, options, run, costsof, precision, max_dense_bytes, result)
+function optimizerun!(sub::Model, model::Model, options, run, costsof, precision, max_dense_bytes, result, constant = static(false))
     first_ = first(run)
     subproblem!(sub, model, NLLSModel.costsof(costsof, first_))
     f, fdf!, x0, H = optimvars(sub; unfixed=first_, numthreads=StaticInt(1), max_dense_bytes, precision)
-    workspace = OptimizationWorkspace(x0, HessianObjective(hessiancost(f, fdf!), hessianlinearization(fdf!); H), options)
-    return optimizerun!(sub, model, options, run, costsof, f, fdf!, x0, H, workspace, result)
+    constant_ = NLLSModel.constanthessian(fdf!, constant)
+    workspace = OptimizationWorkspace(x0, modelobjective(f, fdf!, H, constant_), options)
+    return optimizerun!(sub, model, options, run, costsof, f, fdf!, x0, H, workspace, result, constant_)
 end
-function optimizerun!(sub::Model, model::Model, options, run, costsof, f, fdf!, x0::X, H, workspace, result) where X
+function optimizerun!(sub::Model, model::Model, options, run, costsof, f, fdf!, x0::X, H, workspace, result, constant = static(false)) where X
     for i in run
         subproblem!(sub, model, NLLSModel.costsof(costsof, i))
         fi, fdfi! = NLLSModel.retarget(f, sub, i), NLLSModel.retarget(fdf!, i)
-        obj = HessianObjective(hessiancost(fi, fdfi!), hessianlinearization(fdfi!); H)
+        obj = modelobjective(fi, fdfi!, H, constant)
         xi = @inbounds(sub.variables[i])::X
         if ismutablevar(xi)
             r = SecondOrderOptimization.optimize!(xi, obj, options; workspace)

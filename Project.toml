@@ -1,6 +1,6 @@
 name = "NLLSModel"
 uuid = "b7e28c5a-4e6f-4d8b-9a1c-5d3e2f1a0b9c"
-version = "0.3.5"
+version = "0.3.6"
 authors = ["Oliver Woodford"]
 
 [deps]
@@ -28,8 +28,8 @@ NLPModelExt = "NLPModels"
 SecondOrderOptimizationExt = "SecondOrderOptimization"
 
 [compat]
-BlockLinearSystems = "0.3.8"
-DampedLinearSolve = "0.2"
+BlockLinearSystems = "0.4"
+DampedLinearSolve = "0.3"
 DiffResults = "1.1"
 FastNorm = "0.3"
 ForwardDiff = "0.10, 1"
@@ -39,7 +39,7 @@ NLPModels = "0.21.6"
 OptimizationVariableInterface = "0.3"
 Polyester = "0.7"
 PrecompileTools = "1"
-SecondOrderOptimization = "0.3"
+SecondOrderOptimization = "0.4"
 SparseArrays = "1.10"
 Static = "0.8.7, 1"
 StaticArrays = "1"

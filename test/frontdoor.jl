@@ -146,6 +146,9 @@ fixture("frontdoor", "optimization", "recommender")
         @test ext.modelcallback(nullcallback, model, f) === nullcallback
         fd, fdfd!, _, _ = optimvars(singleproblem(Vector{Float64}, 20, 6)[1]; numthreads=static(1))
         @test ext.hessiancost(fd, fdfd!) === fd
+        # Only the cost of one variable is held out: with several, the caller's callback is passed on as it is
+        chain, _ = chainproblem(3, 2, 7)
+        @test ext.modelcallback(isequal, chain, first(optimvars(chain; numthreads=static(1)))) === isequal
         start = model.variables[1]
         seen = Bool[]
         moved = Ref(false)

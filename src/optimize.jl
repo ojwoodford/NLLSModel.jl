@@ -78,6 +78,19 @@ end
     return staticfold!(g, H, f.linsystem, f.problem.variables, f.problem.costs)
 end
 
+# The gradient alone, for a constant Hessian (`HessianObjective`'s `constanthessian`): a dynamic system's by
+# src/constanthessian.jl, a static one's by its fold
+@inline function (f::SingleVarCostGradHess{<:UniVariateLSdynamic})(g, ::Nothing, x)
+    @inbounds f.problem.variables[f.unfixed] = x
+    return costgrad!(g, f.linsystem, f.problem.variables, f.problem.costs)
+end
+@inline function (f::SingleVarCostGradHess{<:UniVariateLSstatic})(g, ::Nothing, x)
+    @inbounds f.problem.variables[f.unfixed] = x
+    c, g_ = staticgradfold(f.linsystem, f.problem.variables, f.problem.costs)
+    copyto!(g, g_)
+    return c
+end
+
 # The static system's linearization as values, `(cost, g, H) = f(x)`, from the functor `optimvars` returns: the
 # SecondOrderOptimization extension wraps it in a ValueLinearization, so that the fold's values reach the optimizer
 # without being written into `g` and `H` (improvements.md item 19, stage 3)
@@ -94,6 +107,16 @@ end
     f = v.fdf!
     @inbounds f.problem.variables[f.unfixed] = x
     return staticfold(f.linsystem, f.problem.variables, f.problem.costs)
+end
+# The cost and the gradient alone, for a constant Hessian
+@inline function (v::SingleVarValueFold{<:SingleVarCostGradHess{<:LinearSystem}})(x, ::Nothing)
+    f = v.fdf!
+    return staticgradfold(f.linsystem, HeldVars(f.problem.variables, x, Int(f.unfixed)), f.problem.costs)
+end
+@inline function (v::SingleVarValueFold)(x, ::Nothing)
+    f = v.fdf!
+    @inbounds f.problem.variables[f.unfixed] = x
+    return staticgradfold(f.linsystem, f.problem.variables, f.problem.costs)
 end
 # The cost that goes with it: the same sum as `SingleVarCostFunc`, the point held out on one thread
 struct SingleVarValueCost{F <: SingleVarCostFunc}
@@ -190,6 +213,10 @@ end
     end
     return c
 end
+
+# The gradient alone, for a constant Hessian
+@inline (f::Union{MultiVarDenseFDF, MultiVarSparseFDF})(g::AbstractVector, ::Nothing, vars) =
+    costgrad!(g, f.linsystem, sync_unfixed_vars!(f.problem, f.unfixed_inds, vars), f.problem.costs)
 
 # A gradient that is not a Vector{Float64} (a view, another element type) cannot be the system's own gradient: the costs
 # accumulate into a vector of Float64, copied into it at the end
@@ -294,7 +321,6 @@ optimvars_at(consumer, problem, unfixed, numthreads, reduction, storage, max_den
     optimvars_dispatch(consumer, problem, unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, T; elim)
 singleindex(i::Integer) = Int(i)
 singleindex(u::AbstractVector{Bool}) = count(u) == 1 ? findfirst(u)::Int : 0
-singleindex(u) = 0
 projectoptimvars_at(consumer, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, ::Type{T}, projectoptions, elim) where T =
     projectoptimvars(consumer, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T, projectoptions; elim)
 
@@ -341,11 +367,6 @@ end
 
 function optimvars_dispatch(consumer, problem::Model, unfixed::AbstractVector, numthreads::StaticInt, reduction::Symbol, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}=Float64; elim=nothing) where T
     isempty(problem.variables) && throw(ArgumentError("The model has no variables"))
-    nblocks = sum(unfixed)
-    if nblocks == 1
-        return barrier(optimvars_dispatch, consumer, problem, findfirst(unfixed), numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, T)
-    end
-
     partition = schur_partition(problem, unfixed, reduction, elim)
     !isnothing(partition) && return barrier(schur_optimvars, consumer, problem, partition, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T)
     return plain_optimvars(consumer, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T)
