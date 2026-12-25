@@ -236,7 +236,7 @@ function rankpieces(model; unfixed=nothing, kwargs...)
     n = NLLSModel.unfixeddims(model, NLLSModel.convertunfixed(unfixed, model))
     linsolver = NLLSModel.rule_linsolver(true, NLLSModel.hessiansystemkind(H))[1]
     ls = isnothing(H) ? DampedLinearSolve.makehessiansystem(n, linsolver) : DampedLinearSolve.makehessiansystem(H, linsolver)
-    ls, _ = linearizehessian!!(ls, fdf!, x0)
+    ls, _, _ = linearizehessian!!(ls, fdf!, x0)
     d = Vector{Float64}(DampedLinearSolve.getdiag!!(zeros(n), ls))
     _, J, p = NLLSModel.rank_jacobian(model, NLLSModel.varorder(fdf!, model); unfixed, numthreads=static(1),
         max_dense_bytes=NLLSModel.MAX_DENSE_BYTES)
@@ -256,13 +256,14 @@ end
 function rankreadings(model)
     pc = rankpieces(model)
     sqrtd = sqrt.(pc.d)
-    ls, rho, w = NLLSModel.scaled_inverse_iteration(pc.ls, pc.linsolver, sqrtd)
+    rho, w = NLLSModel.scaled_inverse_iteration(pc.ls, pc.linsolver, sqrtd)
+    damping = (0.0, nothing)
     for λ in NLLSModel.REC_RANK_DAMPINGS
         isfinite(rho) && break
-        ls = DampedLinearSolve.dampen!!(ls, λ, pc.d)
-        ls, rho, w = NLLSModel.scaled_inverse_iteration(ls, pc.linsolver, sqrtd)
+        damping = (λ, pc.d)
+        rho, w = NLLSModel.scaled_inverse_iteration(pc.ls, pc.linsolver, sqrtd, damping...)
     end
-    return NLLSModel.rank_readings(pc.J, pc.p, sqrtd, w, ls, pc.linsolver)
+    return NLLSModel.rank_readings(pc.J, pc.p, sqrtd, w, pc.ls, pc.linsolver, damping...)
 end
 
 # The singular values of the column-scaled J, largest first
@@ -274,7 +275,7 @@ untimed(f::NLLSModel.RecommenderFeatures) = Tuple(getfield(f, k) for k in fieldn
 
 
 # Linearizes a Hessian system as the recommender's probe does (SecondOrderOptimization's filling), at the model's current
-# values: `(ls, cost)`, the system being a mutable object or a value
+# values: `(ls, gradient, cost)`, the system being a mutable object or a value
 linearizehessian!!(ls, fdf!, x0) = NLLSModel.probelinearize!!(ls, fdf!, x0)
 
 # The undamped step of a Hessian system built with `linsolver`, from the prototype of `optimvars`
@@ -282,9 +283,9 @@ function hessianstep(model, linsolver)
     _, fdf!, x0, H = optimvars(model; numthreads=static(1))
     n = NLLSModel.unfixeddims(model, NLLSModel.convertunfixed(nothing, model))
     ls = isnothing(H) ? DampedLinearSolve.makehessiansystem(n, linsolver) : DampedLinearSolve.makehessiansystem(H, linsolver)
-    ls, _ = linearizehessian!!(ls, fdf!, x0)
-    ls, status = DampedLinearSolve.solve!!(ls, linsolver)
-    return status, copy(DampedLinearSolve.getx(ls))
+    ls, g, _ = linearizehessian!!(ls, fdf!, x0)
+    x, status = DampedLinearSolve.solve!!(DampedLinearSolve.zerovector(ls), ls, g, linsolver)
+    return status, x
 end
 
 # The undamped step of the Jacobian system built with `linsolver`, from the prototype of `optimvars_nls`
@@ -295,10 +296,10 @@ function jacobianstep(model, linsolver; kwargs...)
     DampedLinearSolve.zero!(ls)
     A = DampedLinearSolve.getA(ls)
     resjac!(DampedLinearSolve.getr(A), DampedLinearSolve.getJ(A), x0)
-    DampedLinearSolve.gradient!(DampedLinearSolve.getb(ls), A)
+    b, x = DampedLinearSolve.zerovector(ls), DampedLinearSolve.zerovector(ls)
+    DampedLinearSolve.gradient!(b, A)
     DampedLinearSolve.markstale!(A)
-    status = DampedLinearSolve.solve!(ls, linsolver)
-    return status, copy(DampedLinearSolve.getx(ls))
+    return DampedLinearSolve.solve!(x, ls, b, linsolver), x
 end
 
 # A recommendation built by hand, for `show`: the rules' symbols default to those its choices and features imply
