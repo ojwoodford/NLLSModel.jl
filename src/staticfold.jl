@@ -88,48 +88,30 @@ end
 @inline zerogradsum(::LinearSystem{UniVariateLSstatic_x{N}, <:UniVariateLSstatic_ls{N}}) where N = StaticGradSum{N}(zero(SVector{N, Float64}))
 
 # ---- one cost: the counterparts of costgradhess! and gradhesshelper!, returning (cost, sum)
-# A cost of one variable that is fixed is evaluated by a call that is not handed the sums, so that they stay in registers
-@inline function foldcost(acc, ls, vars, cost)
-    varflags = computevarflags(getoffsets(cost, ls))
-    if ndeps(cost) === static(1)
-        varflags == 1 || return fixedcost(cost, vars), acc
-        return foldhelper(acc, cost, costvars(cost, vars), static(1))
-    end
-    return foldhelper(acc, cost, costvars(cost, vars), varflags)
+# One variable is unfixed: a branch per position it can have in the cost's tuple evaluates the cost, the flags (one bit, that
+# position's) and the tuple being constants of the branch. The sums are added to once, after the branches, and are not
+# handed to any call, so that they stay in registers.
+@inline function foldcost(acc::S, ls, vars, cost) where S
+    position = foldposition(ls, vars, cost)
+    position == 0 && return fixedcost(cost, vars), acc
+    return foldresult(acc, foldeval(cost, vars, position, ndeps(cost)))::Tuple{Float64, S}
 end
-# With the variable held out of the vector (src/costvars.jl): one branch per position of the variable in the cost's
-# tuple, where the flags (one bit, that position's) and the tuple are constants of the branch
-@inline function foldcost(acc::S, ls, held::HeldVars, cost) where S
-    position = heldposition(varindices(cost), held.unfixed)
-    if ndeps(cost) === static(1)
-        position == 1 || return fixedcost(cost, held.vars), acc
-        return heldfoldhelper(acc, cost, held, static(1))::Tuple{Float64, S}
-    end
-    return dispatchposition(bindleadingargs(heldfoldhelper, acc, cost, held), cost, position)::Tuple{Float64, S}
+@inline foldposition(ls, vars, cost) = heldposition(varindices(cost), Int(ls.x.varindex))
+@inline foldposition(ls, held::HeldVars, cost) = heldposition(varindices(cost), held.unfixed)   # src/costvars.jl
+@generated function foldeval(cost, vars, position::Int, ::StaticInt{NV}) where NV
+    branch(P) = :(computecostgradhess(StaticInt{$(1 << (P - 1))}(), cost, foldvars(cost, vars, StaticInt{$P}())...))
+    chain = foldr((P, rest) -> :(position == $P ? $(branch(P)) : $rest), 1:NV-1; init = branch(NV))
+    return Expr(:block, Expr(:meta, :inline), chain)
 end
-@inline heldfoldhelper(acc, cost, held, position::StaticInt{P}) where P =
-    foldhelper(acc, cost, costvars(cost, held, position), StaticInt{1 << (P - 1)}())
-@noinline heldfoldhelper(acc, cost, held, ::StaticInt{0}) = foldhelper(acc, cost, costvars(cost, held.vars), static(0))
-@noinline fixedcost(cost, vars) = first(foldhelper(nothing, cost, costvars(cost, vars), static(0)))::Float64
-@inline function foldhelper(acc::S, cost, vars, varflags::StaticInt) where S
-    # The result handed over whole, as in gradhesshelper!: where it is not inferred, one dispatch on the concrete tuple
-    return foldresult(acc, computecostgradhess(varflags, cost, vars...))::Tuple{Float64, S}
-end
+@inline foldvars(cost, vars, position) = costvars(cost, vars)
+@inline foldvars(cost, held::HeldVars, position) = costvars(cost, held, position)
 @inline foldresult(acc, (c, g, H)) = (Float64(c), addsum(acc, g, H))
-function foldhelper(acc, cost, vars, ::StaticInt{0})
+@noinline function fixedcost(cost, vars)
     @warn "A cost for which all variables are fixed is being optimized. Remove such cost functions from the cost to avoid redundant computation, using the subproblem() method." maxlog=1
-    return Float64(computecost(cost, vars...)), acc
+    return Float64(computecost(cost, fixedvars(cost, vars)...))
 end
-@inline function foldhelper(acc::S, cost, vars, varflags::Integer) where S
-    nv = ndeps(cost)
-    maxflags = static(2 ^ dynamic(nv) - 1)
-    varflags == maxflags && return foldhelper(acc, cost, vars, maxflags)
-    if nv <= 5
-        # Value dispatch on the varflags, the accumulator passed through and the same type returned
-        return sirbsdispatch(static(0), maxflags - static(1), varflags, bindleadingargs(foldhelper, acc, cost, vars))::Tuple{Float64, S}
-    end
-    return foldhelper(acc, cost, vars, static(varflags))::Tuple{Float64, S}
-end
+fixedvars(cost, vars) = costvars(cost, vars)
+fixedvars(cost, held::HeldVars) = costvars(cost, held.vars)
 
 # ---- the costs of one vector: Base's mapreduce_impl for `sum`, so the cost is summed as `sum` sums it
 const FOLD_BLOCK = 1024 # Base.pairwise_blocksize
