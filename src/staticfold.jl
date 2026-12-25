@@ -88,19 +88,29 @@ end
 @inline zerogradsum(::LinearSystem{UniVariateLSstatic_x{N}, <:UniVariateLSstatic_ls{N}}) where N = StaticGradSum{N}(zero(SVector{N, Float64}))
 
 # ---- one cost: the counterparts of costgradhess! and gradhesshelper!, returning (cost, sum)
+# A cost of one variable that is fixed is evaluated by a call that is not handed the sums, so that they stay in registers
 @inline function foldcost(acc, ls, vars, cost)
-    blockind = getoffsets(cost, ls)
-    return foldhelper(acc, cost, costvars(cost, vars), computevarflags(blockind))
+    varflags = computevarflags(getoffsets(cost, ls))
+    if ndeps(cost) === static(1)
+        varflags == 1 || return fixedcost(cost, vars), acc
+        return foldhelper(acc, cost, costvars(cost, vars), static(1))
+    end
+    return foldhelper(acc, cost, costvars(cost, vars), varflags)
 end
 # With the variable held out of the vector (src/costvars.jl): one branch per position of the variable in the cost's
 # tuple, where the flags (one bit, that position's) and the tuple are constants of the branch
 @inline function foldcost(acc::S, ls, held::HeldVars, cost) where S
     position = heldposition(varindices(cost), held.unfixed)
+    if ndeps(cost) === static(1)
+        position == 1 || return fixedcost(cost, held.vars), acc
+        return heldfoldhelper(acc, cost, held, static(1))::Tuple{Float64, S}
+    end
     return dispatchposition(bindleadingargs(heldfoldhelper, acc, cost, held), cost, position)::Tuple{Float64, S}
 end
 @inline heldfoldhelper(acc, cost, held, position::StaticInt{P}) where P =
     foldhelper(acc, cost, costvars(cost, held, position), StaticInt{1 << (P - 1)}())
 @noinline heldfoldhelper(acc, cost, held, ::StaticInt{0}) = foldhelper(acc, cost, costvars(cost, held.vars), static(0))
+@noinline fixedcost(cost, vars) = first(foldhelper(nothing, cost, costvars(cost, vars), static(0)))::Float64
 @inline function foldhelper(acc::S, cost, vars, varflags::StaticInt) where S
     # The result handed over whole, as in gradhesshelper!: where it is not inferred, one dispatch on the concrete tuple
     return foldresult(acc, computecostgradhess(varflags, cost, vars...))::Tuple{Float64, S}
