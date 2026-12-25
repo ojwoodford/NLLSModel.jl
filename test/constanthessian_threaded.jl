@@ -42,5 +42,5 @@ end
     r = optimize!(model, options; numthreads = static(n), min_work = 1, precision = T, kw...)
     one = build(false)
     s = optimize!(one, options; numthreads = static(1), precision = T, kw...)
-    @test isapprox(ch_flat(model.variables), ch_flat(one.variables); rtol = 1e-6) && abs(r.niterations - s.niterations) <= 1
+    @test ch_sameoptimum(model, one, r, s)
 end

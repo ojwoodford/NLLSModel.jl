@@ -121,7 +121,7 @@ ch_gradient_allocs(fdf!, g, x) = @allocated fdf!(g, nothing, x)
         a, b = build(true), build(false)
         x0 = deepcopy(a.variables)
         r, s = solve(a), solve(b)
-        @test isapprox(ch_flat(a.variables), ch_flat(b.variables); rtol = 1e-6) && r.niterations > 2 && abs(r.niterations - s.niterations) <= 1
+        @test ch_sameoptimum(a, b, r, s) && r.niterations > 2
         # One workspace, and another Hessian between two solves
         ws = ModelWorkspace(a, options; numthreads = static(1), precision = T, kw...)
         @test ws.setup.obj.constanthessian === static(true)

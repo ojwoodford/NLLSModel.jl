@@ -154,6 +154,11 @@ const CH_SYSTEMS = (
     ("several variables, some fixed, sparse", ch_chain, (; storage = :sparse, reduction = :none, unfixed = [i % 5 != 2 for i in 1:20])),
 )
 ch_flat(vars) = reduce(vcat, vars)
+# The same optimum, of two solves that round differently. At an optimum whose cost is not zero the last steps change the
+# cost by its rounding alone, so where a solve stops varies with the processor and the threads: by up to 2 iterations over
+# 150 starts that differ in the last digits, with the variables within 1e-9.
+ch_sameoptimum(a, b, r, s) = isapprox(ch_flat(a.variables), ch_flat(b.variables); rtol = 1e-6) &&
+    isapprox(r.bestcost, s.bestcost; rtol = 1e-9, atol = 1e-12) && abs(r.niterations - s.niterations) <= 3
 
 # The numbers of a solve that must not depend on the declaration
 ch_counts(r) = (r.niterations, r.costcomputations, r.gradientcomputations, r.linearsolves, r.termination)
