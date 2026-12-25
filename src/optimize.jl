@@ -321,7 +321,6 @@ optimvars_at(consumer, problem, unfixed, numthreads, reduction, storage, max_den
     optimvars_dispatch(consumer, problem, unfixed, numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, T; elim)
 singleindex(i::Integer) = Int(i)
 singleindex(u::AbstractVector{Bool}) = count(u) == 1 ? findfirst(u)::Int : 0
-singleindex(u) = 0
 projectoptimvars_at(consumer, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, ::Type{T}, projectoptions, elim) where T =
     projectoptimvars(consumer, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T, projectoptions; elim)
 
@@ -368,11 +367,6 @@ end
 
 function optimvars_dispatch(consumer, problem::Model, unfixed::AbstractVector, numthreads::StaticInt, reduction::Symbol, storage::Symbol, max_dense_bytes::Int, min_work::Integer, min_work_cost::Integer, ::Type{T}=Float64; elim=nothing) where T
     isempty(problem.variables) && throw(ArgumentError("The model has no variables"))
-    nblocks = sum(unfixed)
-    if nblocks == 1
-        return barrier(optimvars_dispatch, consumer, problem, findfirst(unfixed), numthreads, reduction, storage, max_dense_bytes, min_work, min_work_cost, T)
-    end
-
     partition = schur_partition(problem, unfixed, reduction, elim)
     !isnothing(partition) && return barrier(schur_optimvars, consumer, problem, partition, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T)
     return plain_optimvars(consumer, problem, unfixed, numthreads, storage, max_dense_bytes, min_work, min_work_cost, T)

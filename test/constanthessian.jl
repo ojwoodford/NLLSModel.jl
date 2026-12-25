@@ -38,6 +38,11 @@ ch_gradient_allocs(fdf!, g, x) = @allocated fdf!(g, nothing, x)
         @test (@inferred ch_property(ch_model(declared))) === static(true)
         @test (@inferred ch_property(ch_model(scaled))) === true
         @test (@inferred ch_property(ch_model(declared, scaled))) === true
+        # Whatever the order of the types: a type that depends on a height leaves the answer to the values (called through
+        # a barrier, as the compiler otherwise folds the call away)
+        both(a, b) = Base.inferencebarrier(NLLSModel.bothconstant)(a, b)
+        @test both(nothing, static(true)) === both(static(true), nothing) === both(nothing, nothing) === nothing
+        @test both(nothing, static(false)) === both(static(false), nothing) === static(false)
         for others in ((undeclared,), (huber,), (undeclared[1:0],), (scaled, undeclared))
             @test (@inferred ch_property(ch_model(declared, others...))) === static(false)
         end
@@ -56,7 +61,11 @@ ch_gradient_allocs(fdf!, g, x) = @allocated fdf!(g, nothing, x)
             @test NLLSModel.constanthessian(optimvars(build(D); kw...)[2]) === static(D)
         end
         eliminated = ch_chain(true)
-        @test NLLSModel.constanthessian(optimvars(eliminated; reduction = :eliminate, eliminate = [i % 5 == 0 for i in 1:20])[2]) === static(false)
+        reduced = optimvars(eliminated; reduction = :eliminate, eliminate = [i % 5 == 0 for i in 1:20])[2]
+        @test NLLSModel.constanthessian(reduced) === static(false)
+        # Nor where the model's property is handed over (`optimizesingles!`): it is used only for a system that can use it
+        whole = optimvars(ch_chain(true); reduction = :none)[2]
+        @test NLLSModel.constanthessian(reduced, static(true)) === static(false) && NLLSModel.constanthessian(whole, static(true)) === static(true)
     end
 
     @testset "the gradient alone: $name, $T" for (name, build) in CH_MODELS, T in (Float64, Float32)

@@ -264,7 +264,6 @@ Base.size(g::AdaptiveGrad{T, NK}) where {T, NK} = (NK + length(g.gv),)
 # adjoint of a vector) is a rank-1 update, (dc + c2 r²) u u'; several rows are dot products of columns, with the rank-1
 # term folded into the weights, Σₖ J[k, i] (dc J[k, j] + c2 gu[j] r[k]), only when c2 is not zero (tested once per cost).
 @inline onerow(J::Matrix, r) = jrows(J, r) == 1
-@inline onerow(J::Adjoint{<:Any, <:AbstractVector}, r) = true
 @inline onerow(J, r) = false
 @inline rowentry(J::Matrix, i) = @inbounds J[i]
 @inline rowentry(J::Adjoint{<:Any, <:AbstractVector}, i) = @inbounds parent(J)[i]

@@ -5,6 +5,7 @@ include("fixtures/loader.jl")
 fixture("project")
 fixture("eliminablesizes")
 fixture("jacobiancombinations")
+fixture("nls_interface")
 
 # reduction = :project (variable projection, improvements.md item 10): the optimizer sees the retained variables only, and
 # the eliminated ones are re-solved at each point it evaluates
@@ -314,5 +315,17 @@ fixture("jacobiancombinations")
         o = OptimizationOptions(maxiters=3)
         @test_throws "Hessian block is indefinite or not finite" optimize!(deepcopy(model), o; reduction=:project, numthreads=static(1))
         @test_throws "Jacobian is not finite" optimize!(deepcopy(model), o; formulation=:jacobian, reduction=:project, numthreads=static(1))
+    end
+
+    # As on the Jacobian path without projection (nls_interface.jl), with the first cost's derivative reported
+    @testset "Jacobian path: a robust kernel with a negative derivative" begin
+        plain = expproblem(3)
+        model = Model(eltype(plain.variables), RobustWrapper{ExpRows{4}, MockClampingKernel})
+        foreach(v -> addvariable!(model, v), plain.variables)
+        for (r, dc) in zip(only(values(plain.costs)), (1.0, -0.1, -0.2))
+            addcost!(model, RobustWrapper(r, MockClampingKernel(dc)))
+        end
+        err = try optimize!(model; formulation=:jacobian, reduction=:project, numthreads=static(1)); nothing catch e; e end
+        @test err isa DomainError && err.val == -0.1
     end
 end
